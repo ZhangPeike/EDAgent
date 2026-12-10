@@ -55,7 +55,7 @@
 |---|------|------|
 | F1 | **构想→工程** | 一句产品描述 → 功能指标（电压/功耗/接口）、器件选型（对接立创商城料号）、成本与结构约束（板框/层数/限价）→ 端到端生成可编辑 `.eprj3` 工程：原理图（符号+连线+网络标号）、PCB（布局+布线）、BOM、Gerber 等全套制造文件 |
 | F2 | **增量改版** | 追加需求后，基于约束台账精准 diff 受影响区域，只改动未锁定部分；锁定约束（板框尺寸、器件位置、选型、限价）完整保留，触碰锁定约束时阻断并请求用户解锁；每次改动前打 **checkpoint**，写入失败/新增 DRC 自动回滚（见 5.4） |
-| F3 | **闭环复验** | 改版/生成后自动重跑编辑器 ERC/DRC/DFM、网表比对、未连接检查与关键指标（BOM 成本、板面积、功耗）复算；**写前**跑接口兼容规则检查（电平/上拉/去耦/时序，见 5.2/5.7）；支持 MCP 类检查设计，如 [Konnect-EDA](https://github.com/Orchis-ai-LLC/Konnect-EDA) 的审查工具形态与 [kicad-happy](https://github.com/aklofas/kicad-happy) 的 PDF 原理图解析/EMC 规则（均为形态参考，不嵌入）；不达标自动修正再验（≤3 轮），输出含评审包的 HTML 报告 |
+| F3 | **闭环复验** | 改版/生成后自动重跑编辑器 ERC/DRC/DFM、网表比对、未连接检查与关键指标（BOM 成本、板面积、功耗）复算；**写前**跑接口兼容规则检查（电平/上拉/去耦/时序，见 5.2/5.7）；支持 MCP 类检查设计，如 [Konnect-EDA](https://github.com/Orchis-ai-LLC/Konnect-EDA) 的审查工具形态与 [kicad-happy](https://github.com/aklofas/kicad-happy) 的 PDF 原理图解析/EMC 规则（均为形态参考，不嵌入）；可选 SKiDL 网表交叉验证（见 5.11）；不达标自动修正再验（≤3 轮），输出含评审包的 HTML 报告 |
 | F4 | **可信设计知识库** | 规则工件含适用范围、来源、验证状态与**证据等级**（`datasheet-backed` / `application-note-backed` / `inferred` / `proposed`，借鉴 kicad-happy 的 trust gate 概念）；缺失信息标记假设（Assumptions）并请求补充；RAG 学习的网页/本地内容只能以 `proposed` 状态入库 |
 | F5 | **RAG 学习** | `hwagent learn` 支持网页 URL 与本地文件（中文 PDF、英文 PDF、MD、TXT），清洗分块+溯源入库，BM25（jieba 中文分词）+可选 embedding 检索；检索命中作为参考素材（带出处）进入规划上下文，不直接当可执行约束 |
 | F6 | **机器可执行约束链** | 约束模型覆盖：层叠与回流、传输线阻抗、拓扑、分组时序预算、SerDes、串扰/EMC、电源完整性（PDN 目标阻抗/去耦）、可制造性——本次交付阶段 1 子集全链路，高阶 Schema 预留 |
@@ -229,7 +229,7 @@ hardware-knowledge/
 ├── interfaces/     # 接口设计指南 + interface-check 规则模板（USB/UART/I2C/…）
 ├── stackups/       # 板材、层叠、铜厚、阻抗、厂家能力
 ├── constraints/    # 拓扑/间距/阻抗/过孔/区域规则模板（机器可执行）
-├── verification/   # ERC/DRC/DFM/bring-up 检查表、EMC 一阶预判检查表
+├── verification/   # ERC/DRC/DFM/bring-up 检查表、EMC 一阶预判检查表（含 kicad-happy 适配导入，MIT 出处标记）
 ├── cases/          # 脱敏案例：问题单、改版原因、实测结论
 ├── sft/            # 训练样本素材（需求/输出/修正/结果 四元组，proposed）
 └── references/     # RAG 学习池（proposed 状态素材）
@@ -286,6 +286,37 @@ hwagent review projects/blink1 --verdict partial --note "R3阻值选大了" --co
 - SI/PI/EMC 当前只做一阶规则预判（调研：同类工具一阶估算精度约 5~10%，不是场求解器），不承诺"能过 FCC"类结论
 - 不使用外部做题类基准（如 Razavi-Bench）分数宣传；评估口径见第 9 节
 
+### 5.11 伴生集成层（可选，调研 1000+ 星 MCP/Skill）
+
+集成原则：**内容级（知识导入）优先，进程级（可选外部命令）其次，运行时强依赖禁止**。所有导入内容保留出处与许可声明；外部工具一律为可选 extra，未安装时自动降级并在报告中标注。
+
+```
+verify/AuditProvider（审计提供者接口）
+├── rules_engine      # 内置：接口/电气/成本规则（默认，见 5.7）
+├── skidl_check       # 可选：SKiDL 独立网表交叉验证（MIT）
+├── kicad_happy_kb    # 内容级：EMC 一阶/手册陷阱/评审检查表（MIT，带出处适配）
+└── mcp_client        # 预留（阶段 2）：外部审计 MCP 服务器，非默认依赖
+```
+
+**kicad-happy 知识导入**（1,960★，MIT，内容级，阶段 1）：
+
+- 将其 11 个 skill 中与硬件审查相关的规则清单（EMC 44 条一阶预判、datasheet 陷阱、设计评审检查表）**适配导入** `hardware-knowledge/verification/`，文件头保留出处与 MIT 声明、`evidence: application-note-backed`
+- 可机器执行的子集由本项目规则引擎原生实现（不直接运行其 KiCad 代码，规避形态锁定）；其余作为报告"人工检查项"
+- 其 `datasheets` skill 的"按章节抽取 + 打分 + trust gate"思路已在 5.8 证据分级中采纳
+
+**SKiDL 交叉验证**（1,749★，MIT，可选进程级，阶段 1）：
+
+- `hwagent export projects/x --netlist skidl` 输出可 diff、可回归的 `netlist.py`（器件来自 parts_cache，连接来自 Netlist Builder）
+- 安装 `pip install -e ".[skidl]"` 后，verify 阶段运行 SKiDL 独立检查（未连接引脚/电源冲突等连通性级），与本项目检查器结果比对；差异项写入报告"交叉验证差异"
+- 不计入必需依赖；未安装时该检查自动跳过并在报告标注"未执行（可选组件未安装）"
+
+**阶段 2+ 预留**（不引入运行时依赖）：
+
+- mixelpixx/KiCAD-MCP-Server（3,851★，MIT，维护模式）与 KiCad 系 MCP：经 `EduAdapter` 接入 KiCad 后端做交叉验证
+- neka-nat/freecad-mcp（3,663★，MIT）：F 层外壳生成，外部 FreeCAD 进程调用（ToolsAdapter 预留）
+- easyeda2kicad.py（1,799★，AGPL-3.0）：**不嵌入**，仅文档提示用户可自行安装做逐件核对
+- 原 Konnect（1,466★，AGPL，已归档）：仅模式参考，不集成
+
 ---
 
 ## 6. EDA 接入方案
@@ -314,7 +345,7 @@ EDA 适配器分层：`hwagent/eda/base.py` 定义 `EduAdapter` 接口，`lceda.
 HardwareAgent/
 ├── README.md              # 含 "#嘉立创EDA AI生态热身赛" 标题
 ├── goal.md
-├── pyproject.toml         # pip install -e . (deps: pyyaml/jsonschema/rich/jinja2/httpx/pypdf/jieba)
+├── pyproject.toml         # pip install -e . (deps: pyyaml/jsonschema/rich/jinja2/httpx/pypdf/jieba; 可选 extra: [skidl])
 ├── hwagent/               # 主包
 │   ├── cli.py             # new / revise / verify / export / status / restore / learn / search / review / eval / board
 │   ├── planner/           # llm.py (DeepSeek, OpenAI 兼容) + rules_fallback.py + schema.py
@@ -327,6 +358,7 @@ HardwareAgent/
 │   ├── pcbgen/            # placer.py + router.py + board.py
 │   ├── eprj3/             # 日志格式读写 + atoms + 校验
 │   ├── safety.py          # checkpoint / 原子提交 / 自动回滚
+│   ├── integrations/      # 伴生集成：kicad_happy_kb.py / skidl_export.py / audit_base.py（MCP 客户端预留）
 │   ├── eda/               # base.py (适配器接口) + lceda.py + session.py
 │   ├── tools/calc.py      # 常驻计算器：功率预算/分压/555定时/去耦建议（借鉴 oh-my-embedded 形态）
 │   ├── verify/            # 闭环复验循环 + 指标
@@ -350,7 +382,7 @@ HardwareAgent/
 hwagent new      "构想" -o projects/x     # 从零生成
 hwagent revise   projects/x "追加需求"     # 增量改版（自动 checkpoint）
 hwagent verify   projects/x               # 仅闭环复验
-hwagent export   projects/x --all         # BOM/Gerber
+hwagent export   projects/x --all [--netlist skidl]   # BOM/Gerber；可选 SKiDL 网表导出
 hwagent status   projects/x               # 台账/board.yaml/验证状态
 hwagent board    projects/x               # 查看/编辑板级语义模型
 hwagent restore  projects/x --to <checkpoint>   # 回滚
@@ -376,7 +408,7 @@ hwagent eval     eval/hidden_cases/       # 隐藏案例跑批
 
 ### 9.2 测试分层
 
-- **单元测试**（无需编辑器）：eprj3 读写器、planner 降级、board.yaml 校验、台账、网表、规则检查器（interface-check）、布局/布线器（golden 文件）、safety（原子提交/回滚）
+- **单元测试**（无需编辑器）：eprj3 读写器、planner 降级、board.yaml 校验、台账、网表、规则检查器（interface-check）、布局/布线器（golden 文件）、safety（原子提交/回滚）、SKiDL 网表导出（golden；未装 skidl 时 skip）、知识导入出处头校验
 - **端到端测试**（需嘉立创EDA）：3 案例跑真实管线，编辑器 ERC/DRC/DFM 判定 PASS；无编辑器环境自动 skip 并明示
 - **验证真实性**：所有 PASS 判定以编辑器返回结果为准，工具自身不伪造；回滚与失败项如实进报告
 
@@ -427,6 +459,19 @@ hwagent eval     eval/hidden_cases/       # 隐藏案例跑批
 | 知识内容（版权） | datasheet / 原厂 design guide | 知识库只存"自写规则 + 出处链接 + 必要摘录"，不整篇转载；入仓内容须为自写或授权 |
 | 嘉立创EDA CLI | 客户端 EULA | 以外部程序方式调用，不逆向不分发 |
 
+### 10.2 1000+ 星 MCP/Skill 集成决策
+
+筛选原则：星数只是入围门槛；**相关性、许可证、维护状态优先**（如已停更的 528★ 项目不选、闭源商业不可依赖）。集成方式：内容级（知识导入）> 进程级（可选外部命令）> 运行时强依赖（禁止）。
+
+| 工具 | 星数 | 许可 | 定位 | 决策与方式 |
+|------|------|------|------|-----------|
+| mixelpixx/KiCAD-MCP-Server | 3,851 | MIT（维护模式） | KiCad 全流程 MCP | 不设运行时依赖；阶段 2 经 `EduAdapter` 接 KiCad 后端做交叉验证 |
+| neka-nat/freecad-mcp | 3,663 | MIT | FreeCAD 机械 | 阶段 2+ 的 F 层外壳路径，外部进程调用，非嵌入 |
+| aklofas/kicad-happy | 1,960 | MIT | 设计审查 Skill（11 skills） | **阶段 1 集成（内容级）**：EMC 一阶/手册陷阱/评审检查表适配导入 knowledge/verification，带出处与 MIT 声明；可执行子集原生实现（5.11） |
+| easyeda2kicad.py | 1,799 | AGPL-3.0 | LCSC→KiCad 库转换 | **不嵌入**（AGPL 传染）；仅文档提示用户可自行安装做逐件核对 |
+| SKiDL | 1,749 | MIT | Python 网表描述 + ERC | **阶段 1 集成（可选进程级）**：`export --netlist skidl` 导出可 diff 网表脚本；`[skidl]` extra 安装后跑独立连通性交叉验证（5.11） |
+| 原 Konnect（已归档） | 1,466 | AGPL-3.0 | KiCad AI 代理 | 不集成；仅审查工具形态参考 |
+
 ---
 
 ## 11. README 要求
@@ -453,6 +498,7 @@ hwagent eval     eval/hidden_cases/       # 隐藏案例跑批
 | 许可证污染 | 10.1 许可纪律表；GPL/AGPL 不嵌入；依赖全部为宽松许可 |
 | 版权内容风险 | 知识库只存规则+出处+必要摘录；隐藏案例须脱敏且授权 |
 | 评估过度宣传 | 只用自建评估指标；如实报告多尝试成功率；不用外部做题类基准 |
+| 伴生集成上游漂移（kicad-happy/SKiDL 版本变化、KiCad MCP 维护模式） | 知识快照记录上游版本/commit 并带出处；可选依赖锁定最低版本；外部工具失败仅降级不阻塞主链路 |
 
 ---
 
@@ -472,4 +518,5 @@ hwagent eval     eval/hidden_cases/       # 隐藏案例跑批
 | 反馈 | 评审日志四元组 + 三类修正分流 + 隐藏案例评估框架 |
 | 能力定位 | 四阶能力阶梯，本次交付阶段 1 全链路 + 高阶 Schema 预留 |
 | 调研采纳 | 文件级写入与规则布线器获实证支持；采纳 kicad-happy 证据标签、SheetsData interface-check、oh-my-embedded 计算器、SKiDL 结构化中间产物、PCBWorld 多尝试指标（第 10 节） |
+| 伴生集成 | 1000+ 星工具按"内容级 > 进程级 > 禁止强依赖"接入：kicad-happy(MIT) 知识导入、SKiDL(MIT) 可选交叉验证；KiCad MCP/FreeCAD 阶段 2 预留；AGPL 不嵌入（5.11 / 10.2） |
 | 许可纪律 | MIT/BSD/Apache 可集成；GPL/AGPL 不嵌入；无许可默认不用；datasheet 只存规则+出处摘录（10.1） |

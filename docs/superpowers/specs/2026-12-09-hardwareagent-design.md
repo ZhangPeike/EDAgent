@@ -1,7 +1,7 @@
 # HardwareAgent 设计文档
 
 - **日期**: 2026-12-09
-- **修订**: 2026-12-10 依据《硬件AI调研清单-20261209》优化（调研引用见第 10 节）
+- **修订**: 2026-12-10 依据《硬件AI调研清单-20261209》优化（调研引用见第 11 节）；同日增补嵌入式软硬件协同（ESS）能力
 - **比赛**: 嘉立创EDA AI生态热身赛
 - **状态**: 已与需求方逐节确认
 - **关联**: [goal.md](../../../goal.md)
@@ -10,17 +10,21 @@
 
 ## 1. 概述
 
-**HardwareAgent** 是一个硬件设计智能体：从一句产品构想出发，自动拆解功能指标、器件选型、成本与结构约束，端到端生成**可编辑**的嘉立创EDA工程（原理图、PCB、BOM 与全套制造文件）；用户追加或变更需求后，在原工程上精准完成**增量改版**，完整保留已锁定的设计约束，并**闭环复验**电气规则（ERC）、可制造性（DFM）与受影响的关键指标。
+**HardwareAgent** 是一个软硬件全栈设计智能体：
+
+1. **硬件端**：从一句产品构想出发，自动拆解功能指标、器件选型、成本与结构约束，端到端生成**可编辑**的嘉立创EDA工程（原理图、PCB、BOM 与全套制造文件）；用户追加或变更需求后，在原工程上精准完成**增量改版**，完整保留已锁定的设计约束，并闭环复验电气规则（ERC）、可制造性（DFM）与受影响的关键指标。
+2. **固件端（ESS 子系统）**：以同一份板级模型为**唯一事实源**，解析原理图网络连接与器件手册，自动生成引脚复用配置、板级支持包（BSP）、外设驱动与业务固件，打通自动编译、静态检查与软硬件在环联调；主控或外设跨平台换型后自动追踪时钟树、DMA/中断分配与 RTOS 任务时序影响，完成固件迁移与自动化回归。
+3. **行业样机**：面向无人机飞控、无人车自动驾驶等场景提供模板化开发路径（硬件参考设计 + 板级配置/节点骨架 + 集成现成算法栈）。
 
 设计哲学（三条不动摇的原则）：
 
-1. **AI 只做拆解，不做画图**——LLM 输出结构化需求规格（JSON Schema 约束，机器可校验），原理图/PCB 生成全部为确定性代码，保证测试可复现。调研印证：让模型直接输出自然语言"图"易出错（JLCPCB 公开实测中出现双运放叠放、网络标签重叠短路、7 处边距违规，最终仍需自写网格布线器），**结构化中间产物 + 确定性执行**是当前唯一可靠路径。
+1. **AI 只做拆解，不做画图/写码**——LLM 输出结构化需求规格与固件规格（JSON Schema 约束，机器可校验），原理图/PCB/代码生成全部为确定性模板代码，保证测试可复现。调研印证：让模型直接输出自然语言"图"易出错（JLCPCB 公开实测中出现双运放叠放、网络标签重叠短路、7 处边距违规，最终仍需自写网格布线器），**结构化中间产物 + 确定性执行**是当前唯一可靠路径。
 2. **可信知识库**——规则的唯一来源是带溯源（来源、适用范围、验证状态、证据等级）的结构化知识工件；缺失信息时标记假设并请求补充，绝不编造约束。
-3. **编辑器做裁判**——文件直写负责快速确定性构造，嘉立创EDA编辑器负责最终裁决（ERC/DRC/DFM/导出），两条路径互为校验。
+3. **编辑器/工具链做裁判**——文件直写负责快速确定性构造，嘉立创EDA编辑器负责硬件最终裁决（ERC/DRC/DFM/导出），编译/静态检查/仿真或 HIL 负责固件最终裁决，各环节互为校验。
 
-### 1.1 能力定位（调研 A~F 能力位）
+### 1.1 能力定位（调研 A~F 能力位 + 嵌入式 G）
 
-调研结论：现成生态在"执行"（D）和"审查"（E）两端已扎实，中间"理解板子 + 推导接线"（B/C）几乎是空的。本项目聚焦填补 B/C，执行与验证复用成熟模式：
+调研结论：现成生态在"执行"（D）和"审查"（E）两端已扎实，中间"理解板子 + 推导接线"（B/C）几乎是空的。本项目聚焦填补 B/C，并向固件层延伸：
 
 | 能力位 | 含义 | 现成生态 | 本项目 |
 |--------|------|---------|--------|
@@ -28,8 +32,9 @@
 | B 板级语义模型 | 引脚复用、电压域、电流预算、连接器针位、必需外围、上电时序 | **空白，需自建** | **自建 `board.yaml`（核心差异化/护城河）** |
 | C 方案推理 | 需求 → 选型 → 接线 → 外围计算 | 碎片化，无统一规则引擎 | 自建规则库 + 检查器（interface-check），LLM 只输出结构化规格 |
 | D 实现 | 原理图/布局/布线/制造文件 | 成熟（KiCad MCP 系 6 个 + EasyEDA 系） | 文件直写 eprj3 + 自研规则布线器；接入 easyeda 系安全模式 |
-| E 验证 | ERC/DRC/SPICE/EMC/热/固件仿真 | 可组合 | 嘉立创编辑器裁判 + 指标复算；SPICE/固件闭环列为阶段 2+ |
+| E 验证 | ERC/DRC/SPICE/EMC/热/固件仿真 | 可组合 | 嘉立创编辑器裁判 + 指标复算；SPICE/固件仿真列为阶段 2+ |
 | F 制造与机械 | Gerber/BOM/坐标/外壳 | 基本可用 | 导出 BOM/Gerber；外壳列为后续 |
+| **G 嵌入式软件** | 原理图+手册 → 引脚/时钟/DMA/中断配置、BSP、驱动、固件；编译/静态检查/HIL；换型迁移 | **碎片化**（手写 BSP、厂商 IDE 锁定、换型靠人肉梳理） | **自建 silicon.yaml + 目标适配器 + HIL 闭环（ESS 子系统，§6）** |
 
 ### 1.2 调研实证支撑的架构选择
 
@@ -37,7 +42,7 @@
 |---------|--------------|
 | 原理图写入是文件级操作（KiCad 9/10 IPC API 仅覆盖 PCB Editor，原理图 API 与 headless 要到 KiCad 11） | 证实**文件直写优先**路线正确；嘉立创 `.eprj3` 文本格式正好支持增量写与 Git diff |
 | 学习型/agent 布线全面落后规则型路由器（PCBWorld 论文结论） | 证实**自研网格 A\* 规则布线器为主**的选择；编辑器布线仅作人工兜底 |
-| "会做题"≠"会设计"（Razavi-Bench 已饱和 98.33%，但无基准测"给定开发板+需求，接线选型对不对"） | 不用做题类分数宣传；评估用自建案例 + 隐藏案例（第 9 节） |
+| "会做题"≠"会设计"（Razavi-Bench 已饱和 98.33%，但无基准测"给定开发板+需求，接线选型对不对"） | 不用做题类分数宣传；评估用自建案例 + 隐藏案例（第 10 节） |
 
 ---
 
@@ -46,6 +51,8 @@
 硬件开发前期存在大量机械重复劳动：需求拆解、器件选型、原理图绘制、PCB 布局布线、导出制造文件——一个简单模块动辄占用工程师数小时到数天。需求变更（换器件、加功能、缩成本）后，工程师要在工程里手工找到所有受影响位置逐一修改，容易漏改约束（板框尺寸、已锁定布局、限价等），导致设计反复、交付延期。
 
 更深层的痛点：设计知识散落在个人经验、论文网页和"某块板能工作"的个案里，**不可检索、不可追溯、不可复用**。AI 辅助设计若直接喂数据，会自信地编造规则。本产品面向硬件原型验证与简单模块设计环节，把「构想→工程→改版→复验→评审→沉淀」闭环自动化。
+
+第二个断层在**软硬件交界**：原理图与固件各维护一套引脚/时钟事实，改板后固件配置漂移；主控或外设换型时，时钟树、DMA/中断分配、RTOS 任务时序的影响面靠人肉梳理，跨架构迁移几乎推倒重写。行业样机（飞控/无人车）开发还需把硬件参考设计、板级专有配置与现成算法栈集成打通——这些正是 ESS 子系统（§6）要解决的问题。
 
 ---
 
@@ -60,15 +67,20 @@
 | F5 | **RAG 学习（文档+视频）** | `hwagent learn` 支持网页 URL、中文/英文 PDF、MD、TXT（阶段 1）；视频/音频（字幕优先→本地 ASR）、扫描件/图片（OCR）、Office 文档与原理图截图（视觉模型）为阶段 2+ 可选抽取器；统一清洗分块+溯源（含页码/时间码）入库，BM25（jieba）+可选 embedding 检索；检索命中作为参考素材（带出处与证据等级）进入规划上下文，**一律 `proposed`，不直接当可执行约束**；`--batch` 清单批量学习 |
 | F6 | **机器可执行约束链** | 约束模型覆盖：层叠与回流、传输线阻抗、拓扑、分组时序预算、SerDes、串扰/EMC、电源完整性（PDN 目标阻抗/去耦）、可制造性——本次交付阶段 1 子集全链路，高阶 Schema 预留 |
 | F7 | **评审反馈闭环** | 工程师评审标记（正确/部分错误/严重错误）+修正理由入库：规范缺失→知识库规则草案；推理问题→案例库+SFT 样本素材；计算错误→工具脚本修复记录；评审日志四元组（需求/输出/修正/结果）长期构成训练集素材 |
-| F8 | **隐藏案例评估** | `hwagent eval` 对脱敏历史案例跑批，统计风险检出率、错误建议率、**一次通过率与多次尝试成功率**（采纳 PCBWorld-Bench 的多尝试口径，如实报告尝试次数；见第 9 节） |
+| F8 | **隐藏案例评估** | `hwagent eval` 对脱敏历史案例跑批，统计风险检出率、错误建议率、**一次通过率与多次尝试成功率**（采纳 PCBWorld-Bench 的多尝试口径，如实报告尝试次数；见第 10 节） |
 | F9 | **板级语义模型** | 每个工程维护 `board.yaml`：引脚复用表、电压域与电平标准、逐脚/整板电流预算、连接器针位、必需外围（晶振/去耦/上拉/复位/BOOT）、上电时序；是方案推理与规则检查的输入，缺失信息记入假设清单（调研 B 层生态空白，本项目自建——核心差异化） |
 | F10 | **安全写入模式** | 借鉴 easyeda-pro-mcp 的"批量原子提交 + 自动回滚"：一批图元变更要么全应用要么全不应用；写入后立即快检，出现网络短路/新增 DRC 错误自动回滚至 checkpoint（与 EDA 无关的通用安全模式） |
+| F11 | **芯片配置模型（silicon.yaml）** | 从 board.yaml/eprj3 网表 + 器件手册（RAG）提取：引脚复用（pin mux）、时钟树（源/PLL/分频/总线时钟）、DMA 通道分配、中断优先级、电源/上电时序、RTOS 任务表——硬件与固件的唯一事实源（§6.2） |
+| F12 | **BSP/驱动/固件生成** | 基于目标适配器（STM32 HAL/ESP-IDF/Zephyr 预留）确定性生成 BSP（时钟/引脚/DMA/IRQ 初始化、链接脚本、启动文件）、外设驱动与业务固件骨架；LLM 只产出结构化固件规格；自动编译 + 静态检查（clang-tidy/cppcheck + 可选 MISRA 子集）门禁（§6.3） |
+| F13 | **软硬件在环（HIL）闭环** | 仿真优先（Renode/QEMU/Wokwi，CI 可跑）+ 实板可选（SWD/OpenOCD/pyOCD + 串口）；自动化测试覆盖硬实时响应（中断延迟/任务抖动）、总线抗干扰（错误注入/恢复）、故障自恢复（看门狗/重启恢复）；同一测试套件跨目标复用（§6.4） |
+| F14 | **跨平台换型迁移** | 主控/外设换型 → 自动追踪受影响时钟树、DMA/中断分配与 RTOS 任务时序 → 外设等效映射 + HAL 抽象适配 → 同一测试套件回归；阶段 2 同厂跨系列，阶段 3 跨架构（§6.5） |
+| F15 | **行业应用样机模板** | 无人机飞控（PX4/ArduPilot 板级配置适配方向）、无人车自动驾驶（ROS2/TROS 节点骨架 + Nav2 集成）；硬件参考设计 + 板级配置/节点骨架 + 集成文档，算法栈集成现成（§6.6） |
 
 ---
 
 ## 4. 系统架构
 
-### 4.1 混合模式管线（已确认：方案 C）
+### 4.1 总体管线（硬件主链路 + ESS 分支）
 
 ```
 构想 + 追加需求
@@ -104,6 +116,9 @@ Verify Loop (≤3 轮: 失败分类→确定性修复→复验; 3 轮仍败→�
     │
     ▼
 Report (HTML 评审包) + 工程目录 (.eprj3 + BOM + Gerber + 台账 + board.yaml + 报告)
+    │
+    └──▶（可选，解耦）ESS 固件管线（§6）：
+         board.yaml/网表 → silicon.yaml → BSP/驱动/固件 → 构建/静态检查 → 仿真/HIL → 换型迁移
 ```
 
 ### 4.2 产物工程目录
@@ -117,6 +132,9 @@ projects/blink1/
 ├── checkpoints/          # 改动前快照（可一键回滚）
 ├── reviews/              # 评审日志（四元组）
 ├── parts_cache/          # 器件数据缓存（LCSC 料号→符号/封装/引脚）
+├── silicon.yaml          # [ESS] 芯片配置模型（引脚复用/时钟树/DMA/中断/RTOS）
+├── firmware/             # [ESS] 生成的 BSP/驱动/固件（确定性模板）
+├── tests/fw/             # [ESS] 固件测试套件（仿真/HIL 同一套）
 ├── bom/                  # BOM 导出
 ├── gerber/               # Gerber/坐标/钻孔等制造文件
 └── report.html           # HTML 验证报告（评审包）
@@ -171,7 +189,7 @@ board:
   assumptions: []                           # 未能确认项（进报告"假设清单"，防编造）
 ```
 
-用途：① 作为接口规则检查的输入（见 5.7 interface-check 规则）；② 增量改版时判断"变更影响面"；③ 报告中呈现"系统理解"给评审者核对。带 MCU 的板才需要引脚复用表，本阶段案例（555/CH340N）不需要——Schema 已就绪，属阶段 2 能力。
+用途：① 作为接口规则检查的输入（见 5.7 interface-check 规则）；② 增量改版时判断"变更影响面"；③ ESS 生成 silicon.yaml 的上游事实源（§6）；④ 报告中呈现"系统理解"给评审者核对。
 
 ### 5.3 增量改版算法（七步）
 
@@ -181,7 +199,7 @@ board:
 4. **最小编辑计划** → 只列受影响实体
 5. **checkpoint 快照** → 改动前保存工程目录副本（时间戳命名，可一键回滚）
 6. **增量应用（原子提交）** → `.eprj3` 日志式格式：对受影响图元追加新 ticket 记录，其余文件字节不动（Git diff 可读）；一批变更要么全应用要么整体回滚
-7. **闭环复验** → 重跑 ERC/DRC/DFM + 受影响指标（成本增量/板面积/功耗）；失败按 5.5 修复，超限回滚至 checkpoint
+7. **闭环复验** → 重跑 ERC/DRC/DFM + 受影响指标（成本增量/板面积/功耗）；失败按 5.5 修复，超限回滚至 checkpoint；若涉及 MCU 引脚变更，同步重算 silicon.yaml 并提示固件需重新生成/迁移（§6）
 
 ### 5.4 安全写入模式（原子提交 + 自动回滚）
 
@@ -224,12 +242,12 @@ HTML 报告含评审包要素：验证结果矩阵、锁定约束保留清单、
 ```
 hardware-knowledge/
 ├── standards/      # 设计规范、命名、图框、评审归档标准
-├── components/     # 选型规则、参考设计、生命周期/采购风险
+├── components/     # 选型规则、参考设计、生命周期/采购风险、mcu_equivalence/（换型等效表）
 ├── libraries/      # 受控符号、封装、引脚映射、库校验记录
 ├── interfaces/     # 接口设计指南 + interface-check 规则模板（USB/UART/I2C/…）
 ├── stackups/       # 板材、层叠、铜厚、阻抗、厂家能力
-├── constraints/    # 拓扑/间距/阻抗/过孔/区域规则模板（机器可执行）
-├── verification/   # ERC/DRC/DFM/bring-up 检查表、EMC 一阶预判检查表（含 kicad-happy 适配导入，MIT 出处标记）
+├── constraints/    # 拓扑/间距/阻抗/过孔/区域规则模板（机器可执行）+ drafts/（规则草案）
+├── verification/   # ERC/DRC/DFM/bring-up/HIL 检查表、EMC 一阶预判检查表（含 kicad-happy 适配导入，MIT 出处标记）
 ├── cases/          # 脱敏案例：问题单、改版原因、实测结论
 ├── sft/            # 训练样本素材（需求/输出/修正/结果 四元组，proposed）
 └── references/     # RAG 学习池（proposed 状态素材）
@@ -294,7 +312,7 @@ hwagent review projects/blink1 --verdict partial --note "R3阻值选大了" --co
 | reasoning（推理习惯） | `cases/` + `sft/` 样本目录 | 记录四元组（需求/输出/修正/结果） |
 | calculation（计算错误） | 工具脚本修复记录 | 附复现输入 |
 
-### 5.10 分阶段能力验证
+### 5.10 分阶段能力验证（硬件主链路）
 
 | 阶段 | 范围 | 状态 | 晋级门槛 |
 |------|------|------|---------|
@@ -309,7 +327,7 @@ hwagent review projects/blink1 --verdict partial --note "R3阻值选大了" --co
 - 照片/PDF 原理图识别（A 层重活）不在阶段 1；阶段 1 只处理"构想文本 + datasheet PDF（RAG）"
 - 视频/音频/扫描件/幻灯片学习（ASR/OCR/视觉模型抽取）不在阶段 1 交付；阶段 2 起以可选 extra 提供，全部以 `proposed` 入库并评审后升级
 - SI/PI/EMC 当前只做一阶规则预判（调研：同类工具一阶估算精度约 5~10%，不是场求解器），不承诺"能过 FCC"类结论
-- 不使用外部做题类基准（如 Razavi-Bench）分数宣传；评估口径见第 9 节
+- 不使用外部做题类基准（如 Razavi-Bench）分数宣传；评估口径见第 10 节
 
 ### 5.11 伴生集成层（可选，调研 1000+ 星 MCP/Skill）
 
@@ -337,14 +355,165 @@ verify/AuditProvider（审计提供者接口）
 
 **阶段 2+ 预留**（不引入运行时依赖）：
 
-- mixelpixx/KiCAD-MCP-Server（3,851★，MIT，维护模式）与 KiCad 系 MCP：经 `EduAdapter` 接入 KiCad 后端做交叉验证
+- mixelpixx/KiCAD-MCP-Server（3,851★，MIT，维护模式）与 KiCad 系 MCP：经 `EdaAdapter` 接入 KiCad 后端做交叉验证
 - neka-nat/freecad-mcp（3,663★，MIT）：F 层外壳生成，外部 FreeCAD 进程调用（ToolsAdapter 预留）
 - easyeda2kicad.py（1,799★，AGPL-3.0）：**不嵌入**，仅文档提示用户可自行安装做逐件核对
 - 原 Konnect（1,466★，AGPL，已归档）：仅模式参考，不集成
 
 ---
 
-## 6. EDA 接入方案
+## 6. 嵌入式软硬件协同子系统（ESS）
+
+定位：以板级模型为唯一事实源的固件生成与验证系统。**与硬件主链路解耦**——硬件三案例不依赖 ESS；ESS 独立验收，失败不阻塞主赛交付。目标是消除两个行业顽疾：① 原理图与固件各维护一套引脚/时钟事实导致的配置漂移；② 换型迁移靠人肉梳理。
+
+### 6.1 ESS 管线
+
+```
+板级事实源（唯一）: board.yaml + project.eprj3 网表 + 器件手册(RAG) + 需求/固件规格
+        │
+        ▼
+Silicon Model Builder → silicon.yaml（引脚复用/时钟树/DMA 通道/中断分配/电源时序/RTOS 任务）
+        │ 换型时由 Migration Engine 重算（6.5）
+        ▼
+Target Abstraction（目标适配器）
+  ├── stm32     # STM32 HAL/LL（CubeMX 兼容初始化代码形态）
+  ├── esp32     # ESP-IDF（FreeRTOS）
+  ├── zephyr    # devicetree overlay（阶段 2+；DTS 为板级描述参考格式，调研 3.10.1）
+  └── linux_rdk # RDK 类 SoC：设备树片段 + GPIO/字符设备（阶段 3，复用 RDK 文档通道）
+        │
+        ▼
+BSP Generator      （时钟/引脚/DMA/IRQ 初始化、链接脚本、启动文件、分区表）
+Driver Generator   （GPIO/UART/I2C/SPI/PWM/ADC/CAN/USB；参数来自手册 RAG + silicon.yaml）
+Firmware Skeleton  （任务划分/状态机/通信协议骨架；确定性模板生成，LLM 只产出固件规格 JSON）
+        │
+        ▼
+Build Adapters（cmake + arm-none-eabi-gcc / idf.py / west / pio）
+Static Analysis（clang-tidy / cppcheck / 可选 MISRA 子集）—— 0 error 门禁
+        │
+        ▼
+HIL & Simulation（Renode/QEMU/Wokwi 仿真优先；实板 SWD(OpenOCD/pyOCD)+串口可选）
+测试指标：硬实时（中断延迟/任务抖动）、总线抗干扰（错误注入/恢复）、故障自恢复（看门狗/状态恢复）
+        │
+        ▼
+Migration Engine（换型影响面 → 等效映射 → HAL 适配 → 同一测试套件回归）
+```
+
+### 6.2 silicon.yaml 芯片配置模型
+
+```yaml
+mcu:
+  part: STM32F103C8T6
+  family: stm32f1            # 决定目标适配器
+  clock_tree:
+    sources: {hse: 8MHz}
+    sysclk: {freq: 72MHz, source: "PLL(HSE x9)"}
+    buses: {AHB: 72MHz, APB1: 36MHz, APB2: 72MHz}
+pins:
+  - {mcu_pin: PA9,  signal: USART1_TX, mode: AF_PP, alternate: USART1}
+  - {mcu_pin: PA10, signal: USART1_RX, mode: INPUT_FLOATING}
+  - {mcu_pin: PC13, signal: LED1,      mode: OUTPUT_PP, init: HIGH}
+dma:
+  - {peripheral: USART1_TX, stream: DMA1_Channel4, direction: M2P, priority: high}
+irq:
+  - {name: USART1_IRQn, preempt: 3, sub: 0}
+  - {name: SysTick_IRQn, preempt: 255}
+rtos:
+  kernel: FreeRTOS
+  tasks:
+    - {name: comm, period_ms: 10, wcet_ms: 2.0, priority: 3}
+    - {name: ctrl, period_ms: 1,  wcet_ms: 0.3, priority: 5}
+power_on_sequence: []
+```
+
+生成规则：
+
+- 引脚映射来自 board.yaml 引脚复用表 + eprj3 网表（信号名 ↔ 网络名交叉核对，冲突即阻断）
+- 时钟树由器件手册参数 + 外设需求（波特率/采样率）约束求解，不合法组合（如超频/分频越界）显式报错
+- DMA/IRQ 分配冲突检测（同一流/向量被两外设占用 → 阻断并给替代方案）
+- RTOS 任务表来自固件规格（周期/优先级/WCET 预估），阶段 2 起用测量值回填
+- 一切推断项进 assumptions（如手册未给出某参数），报告中标注
+
+### 6.3 BSP/驱动/固件生成与构建门禁
+
+- **生成策略**：确定性模板库（按目标适配器/外设类型组织）+ 参数化填充；**LLM 只产出结构化固件规格**（任务、状态机、IO 绑定、协议字段），不直接写 C 代码
+- **BSP 内容**：时钟初始化、GPIO 复用配置、DMA/IRQ 配置、链接脚本、启动文件、分区表（如适用）
+- **驱动生成**：按外设模板（轮询/中断/DMA 三种模式）+ 手册参数（波特率范围、时序、去抖）生成，含单元测试桩
+- **固件骨架**：任务/状态机/通信协议骨架 + 板级初始化钩子；业务逻辑占位符标注 `TODO(business)`
+- **构建门禁**：目标工具链编译通过（0 warning 目标）+ clang-tidy/cppcheck 0 error（MISRA 子集可选）才允许进入 HIL/仿真
+- **工具链缺席处理**：启动时检测版本；缺失时 ESS 功能优雅降级并显式标注"未构建"，不伪造成功
+
+### 6.4 软硬件在环（HIL）与仿真闭环
+
+```
+验证层级：静态检查 → 仿真（CI 默认） → 实板 HIL（可选） → 长期稳定性（阶段 3）
+```
+
+| 测试类 | 方法 | 指标与判据 |
+|--------|------|-----------|
+| 硬实时响应 | 仿真内 DWT/cycle 计数插桩；实板 GPIO 翻转 + 逻辑分析仪（可选） | 中断延迟上限、任务抖动（max/mean）、周期任务超时次数 = 0 |
+| 总线抗干扰 | 注入 UART 帧错误/溢出、CAN 错误帧、I2C NACK；观察重试与恢复 | 错误注入后通信恢复时间、丢帧率、无挂死 |
+| 故障自恢复 | 停止喂看门狗/触发 HardFault；观察复位与状态恢复 | 复位时间、状态恢复完整性、恢复后功能自检通过 |
+| 业务回归 | 同一套测试用例（pytest 驱动）跨目标复用 | 全部通过；报告按目标分列 |
+
+- **仿真后端**：Renode（Cortex-M 首选）、QEMU、Wokwi（调研提及官方实验性 MCP，阶段 2 适配为可选后端）；仿真后端实现统一 `HilBackend` 接口
+- **实板后端**：OpenOCD/pyOCD + 串口（调研 nff/esp-mcp 形态可借鉴）；无实板时报告标注"仅仿真验证"
+- 测试套件与工程同目录（`tests/fw/`），换型迁移后原样重跑（6.5）
+
+### 6.5 跨平台换型迁移
+
+```
+输入: 当前工程 + 目标主控/外设（如 STM32F103C8T6 → STM32G431CB）
+  │
+  ▼
+影响面分析（silicon.yaml diff）
+  ├── 时钟树差异（PLL 参数/总线频率上限/时钟源）
+  ├── 引脚重映射（复用功能差异/冲突检测）
+  ├── DMA/中断重分配（流/通道数量与映射差异）
+  ├── 外设等效（知识库 components/mcu_equivalence/ 等效表；缺失项→显式不支持清单）
+  └── RTOS 任务时序影响（优先级/周期/WCET 需复测）
+  │
+  ▼
+自动迁移：silicon.yaml 重算 → BSP/驱动重新生成 → 业务逻辑经 HAL 抽象层适配
+  │
+  ▼
+回归：同一测试套件（6.4）在新目标上重跑 → 报告差异与遗留项
+```
+
+**范围阶梯**：
+
+- 阶段 2：同厂跨系列（STM32F1 → G4）与 ESP32（FreeRTOS）第二目标
+- 阶段 3：跨架构（ARM ↔ Xtensa ↔ RISC-V），Zephyr/linux_rdk 适配器
+
+**原则**：语义差异（外设存在性、时钟能力、DMA 数量）必须显式报告，**不假装迁移成功**；不支持项列入"人工迁移清单"随报告交付。
+
+### 6.6 行业应用样机模板
+
+| 模板 | 内容 | 与现成生态的边界 |
+|------|------|----------------|
+| **无人机飞控** `hwagent app new drone-fc` | 硬件参考设计（MCU+IMU+气压计+磁力计+PWM/DShot 输出+电源监控）+ 板级配置适配骨架（PX4/ArduPilot board config 方向：引脚/传感器总线/输出映射） | **不自研姿态控制/导航算法**；集成 PX4/ArduPilot；阶段 2 演示板级配置生成 |
+| **无人车自动驾驶** `hwagent app new ugv-av` | 感知接口板参考设计（相机/GMSL 或 USB/CAN/以太网/电源）+ ROS2/TROS 节点骨架（传感器驱动节点、底盘控制节点、Nav2 集成）+ 集成文档 | **不自研感知/规划算法**；集成 ROS2/TROS/Nav2（本环境已具备 RDK 文档通道与 ROS 工作区，阶段 2 演示节点骨架） |
+
+交付形态：模板 + 生成器 + 集成文档 + 仿真 demo；样机深度随 ESS 阶段推进，报告中明示"演示级，非量产产品"。
+
+### 6.7 ESS 分阶段与诚实边界
+
+| ESS 阶段 | 内容 | 状态 |
+|---------|------|------|
+| E1 | silicon.yaml + BSP/驱动/固件生成 + 真实编译 + 静态检查（MCU 最小系统案例） | 阶段 1 加分目标（与主链路解耦，可独立验收） |
+| E2 | 仿真测试闭环（实时性/抗干扰/自恢复）+ 同厂跨系列迁移 + ESP32 第二目标 + 行业模板骨架 | 阶段 2 |
+| E3 | 跨架构迁移（Zephyr/RISC-V）+ 实板 HIL 矩阵 + RK/linux 适配 | 阶段 3 |
+| E4 | 行业样机深入（飞控板级适配 / UGV 节点集成） | 阶段 3+ |
+
+**诚实边界**（写入 README）：
+
+- 实时性结论以测量为准；不承诺安全认证（DO-178/ISO 26262 不在范围），不宣称量产级
+- 无实板时以仿真验证为准并标注"未上实板"；生成固件为骨架+示例业务逻辑，非完整产品
+- 行业模板不包含姿态控制/自动驾驶算法自研，算法栈集成现成（PX4/ArduPilot、ROS2/TROS/Nav2）
+- 厂商 SDK 使用遵守其许可（ST HAL BSD-3、ESP-IDF Apache-2.0、FreeRTOS MIT）
+
+---
+
+## 7. EDA 接入方案
 
 以**嘉立创EDA专业版（≥4.1.70，实测 4.1.126）**为执行内核，通过其内置 CLI 驱动：
 
@@ -356,7 +525,7 @@ verify/AuditProvider（审计提供者接口）
 | `doc api` / `doc format` | 运行时查询 API 与格式规范（不依赖记忆） |
 | `--mcp stdio\|http` | MCP 服务器模式，对接 AI 编码助手生态 |
 
-EDA 适配器分层：`hwagent/eda/base.py` 定义 `EduAdapter` 接口，`lceda.py` 为嘉立创实现；KiCad 等开源后端可后续接入做交叉验证（调研中 KiCad MCP 系工具仅作**模式参考**，不嵌入本产品）。
+EDA 适配器分层：`hwagent/eda/base.py` 定义 `EdaAdapter` 接口，`lceda.py` 为嘉立创实现；KiCad 等开源后端可后续接入做交叉验证（调研中 KiCad MCP 系工具仅作**模式参考**，不嵌入本产品）。
 
 **借鉴的姊妹实现**：easyeda-pro-mcp（npm）验证了"编辑器内置极小扩展只执行 JS + 全部工具逻辑在服务端 + 批量原子提交自动回滚"的可行模式——本项目用 lceda-pro CLI 的 invoke 实现同类能力，并采纳其**原子回滚安全模式**（5.4）与"改 bug 不用重装插件"的架构思路（工具逻辑在 Python 侧，编辑器侧只执行片段）。
 
@@ -364,7 +533,7 @@ EDA 适配器分层：`hwagent/eda/base.py` 定义 `EduAdapter` 接口，`lceda.
 
 ---
 
-## 7. 仓库结构
+## 8. 仓库结构
 
 ```
 HardwareAgent/
@@ -373,6 +542,7 @@ HardwareAgent/
 ├── pyproject.toml         # pip install -e . (deps: pyyaml/jsonschema/rich/jinja2/httpx/pypdf/jieba; 可选 extra: [skidl])
 ├── hwagent/               # 主包
 │   ├── cli.py             # new / revise / verify / export / status / restore / learn / search / review / eval / board
+│   │                      # fw {init,build,check,test,migrate} / app {new}
 │   ├── planner/           # llm.py (DeepSeek, OpenAI 兼容) + rules_fallback.py + schema.py
 │   ├── board.py           # 板级语义模型（board.yaml 读写与校验）
 │   ├── knowledge/         # 知识库加载/检索/出处与证据校验 + interface_check.py + rag/{ingest,extract,index,search}（extract: text/office/ocr/asr/vlm）
@@ -385,23 +555,37 @@ HardwareAgent/
 │   ├── safety.py          # checkpoint / 原子提交 / 自动回滚
 │   ├── integrations/      # 伴生集成：kicad_happy_kb.py / skidl_export.py / audit_base.py（MCP 客户端预留）
 │   ├── eda/               # base.py (适配器接口) + lceda.py + session.py
+│   ├── ess/               # [ESS] 嵌入式软硬件协同
+│   │   ├── silicon.py     # silicon.yaml 模型（引脚/时钟/DMA/IRQ/RTOS）
+│   │   ├── targets/       # 目标适配器：stm32 / esp32 / zephyr / linux_rdk
+│   │   ├── bspgen.py      # 时钟/引脚/DMA/IRQ 初始化 + 链接脚本 + 启动文件
+│   │   ├── drvgen.py      # 外设驱动生成（模板 + 手册参数）
+│   │   ├── fwgen.py       # 固件骨架（任务/状态机/协议）
+│   │   ├── build.py       # 构建适配器（cmake/idf.py/west/pio）
+│   │   ├── static_check.py# clang-tidy / cppcheck / MISRA 子集
+│   │   ├── hil.py         # HilBackend：Renode/QEMU/Wokwi 仿真 + 实板 SWD/串口
+│   │   ├── migration.py   # 换型影响分析 + 适配 + 回归
+│   │   └── verticals/     # drone_fc / ugv_av 行业模板
 │   ├── tools/calc.py      # 常驻计算器：功率预算/分压/555定时/去耦建议（借鉴 oh-my-embedded 形态）
 │   ├── verify/            # 闭环复验循环 + 指标
 │   ├── feedback/          # 评审日志 + 反馈分流
 │   └── report/            # HTML 报告
-├── hardware-knowledge/    # 知识库（10 目录，见 5.7）
-├── examples/              # 3 测试案例（构想输入 + 期望结果说明）
+├── hardware-knowledge/    # 知识库（10 目录，见 5.7；含 components/mcu_equivalence/）
+├── examples/              # 测试案例（构想输入 + 期望结果说明）
 │   ├── case1_blinker/
 │   ├── case2_blinker_rev/
-│   └── case3_usb_uart/
+│   ├── case3_usb_uart/
+│   ├── case4_mcu_min/     # [ESS] STM32 最小系统
+│   ├── case5_migration/   # [ESS] 换型迁移
+│   └── case6_vertical/    # [ESS] 行业模板（演示级）
 ├── eval/hidden_cases/     # 隐藏案例评估（框架+示例用例）
-├── tests/                 # pytest：单测 + 3 案例 e2e
+├── tests/                 # pytest：单测 + 案例 e2e + ESS 编译/仿真测试
 └── docs/
 ```
 
 ---
 
-## 8. CLI 规格
+## 9. CLI 规格
 
 ```
 hwagent new      "构想" -o projects/x     # 从零生成
@@ -415,82 +599,98 @@ hwagent learn    <url|文件>... [--batch sources.yaml]   # 学习入库（网�
 hwagent search   "查询词"                 # 知识检索（带出处与证据等级）
 hwagent review   projects/x --verdict ok|partial|bad --note … --correction-type spec_gap|reasoning|calculation
 hwagent eval     eval/hidden_cases/       # 隐藏案例跑批
+# —— ESS ——
+hwagent fw init  projects/x --mcu STM32F103C8T6   # 生成 silicon.yaml + BSP/驱动/固件骨架
+hwagent fw build projects/x               # 编译（目标工具链）
+hwagent fw check projects/x               # 静态检查（0 error 门禁）
+hwagent fw test  projects/x --target sim|hil [--suite tests/fw]   # 仿真/实板测试（实时性/抗干扰/自恢复）
+hwagent fw migrate projects/x --to STM32G431CB    # 换型迁移 + 回归
+hwagent app new  drone-fc|ugv-av -o projects/y    # 行业应用模板
 ```
 
-全局配置 `~/.config/hwagent/config.yaml`：`llm.base_url` / `llm.api_key`（缺省 DeepSeek；未配置自动降级规则引擎并打印提示）。
+全局配置 `~/.config/hwagent/config.yaml`：`llm.base_url` / `llm.api_key`（缺省 DeepSeek；未配置自动降级规则引擎并打印提示）；`ess.toolchain`（工具链路径与版本约束）。
 
 ---
 
-## 9. 测试案例与验收标准
+## 10. 测试案例与验收标准
 
-### 9.1 三个可运行测试案例
+### 10.1 测试案例
 
 | 案例 | 命令 | 预期结果 |
 |------|------|---------|
 | ① 从零生成 | `hwagent new "设计一个5V USB供电的555 LED呼吸灯，成本不超过10元，板子不大于30x20mm" -o projects/blink1` | 工程 5~6 器件；board.yaml 生成（电源域/去耦/定时网络）；接口规则检查全过；ERC/DRC/DFM 全过；Gerber 完整（含钻孔/坐标）；report.html PASS；嘉立创EDA专业版可打开编辑 |
 | ② 增量改版 | `hwagent revise projects/blink1 "LED换成RGB三色，并增加停止/启动按键"` | 新增器件（RGB LED + 3 电阻 + 按键 + 上拉）接入网络；555 主电路与锁定板框/位置零改动；checkpoint 生成；报告中显示锁定约束保留清单；复验 PASS |
 | ③ 多IC电路 | `hwagent new "USB Type-C转串口模块，用CH340N，带电源指示灯和TX/RX指示灯" -o projects/u2s1` | 连接器+CH340N+指示灯电路全自动布通；UART 交叉/去耦/电平规则检查过；ERC/DRC/DFM 全过；BOM 含 LCSC 料号与成本合计 |
+| ④ MCU 最小系统+固件（ESS） | `hwagent new "STM32F103C8T6 最小系统板：LED、按键、UART 日志" -o projects/mcu1 && hwagent fw init projects/mcu1 --mcu STM32F103C8T6 && hwagent fw build projects/mcu1 && hwagent fw check projects/mcu1` | 原理图/PCB/BOM + silicon.yaml（72MHz 时钟树/PLL/GPIO 复用/UART1 DMA+IRQ）；BSP/驱动/固件骨架生成；arm-none-eabi-gcc 编译通过；clang-tidy/cppcheck 0 error；报告含引脚映射与时钟树对照表 |
+| ⑤ 换型迁移（ESS） | `hwagent fw migrate projects/mcu1 --to STM32G431CB` | 时钟树/DMA/中断差异清单；silicon.yaml 重算；驱动经 HAL 抽象适配；同一测试套件仿真回归通过；不支持项列入"人工迁移清单" |
+| ⑥ 行业样机（ESS，演示级） | `hwagent app new ugv-av -o projects/ugv1`（或 `drone-fc`） | 硬件参考设计 + 板级配置/节点骨架 + 集成文档；仿真 demo 跑通部分链路；报告明示"演示级，非产品" |
 
-### 9.2 测试分层
+### 10.2 测试分层
 
 - **单元测试**（无需编辑器）：eprj3 读写器、planner 降级、board.yaml 校验、台账、网表、规则检查器（interface-check）、布局/布线器（golden 文件）、safety（原子提交/回滚）、SKiDL 网表导出（golden；未装 skidl 时 skip）、知识导入出处头校验、抽取器接口（text/office/ocr/asr 小样本 fixture；依赖未装时 skip）
-- **端到端测试**（需嘉立创EDA）：3 案例跑真实管线，编辑器 ERC/DRC/DFM 判定 PASS；无编辑器环境自动 skip 并明示
-- **验证真实性**：所有 PASS 判定以编辑器返回结果为准，工具自身不伪造；回滚与失败项如实进报告
+- **ESS 单元测试**：silicon.yaml 校验（时钟合法性/DMA 冲突/IRQ 冲突）、BSP/驱动生成 golden 文件、模板渲染快照
+- **ESS 集成测试**：编译 + 静态检查（需工具链，缺失时 skip 并明示）、仿真测试（Renode/QEMU，CI 可跑）
+- **端到端测试**（需嘉立创EDA）：案例①~③跑真实管线，编辑器 ERC/DRC/DFM 判定 PASS；无编辑器环境自动 skip 并明示
+- **验证真实性**：所有 PASS 判定以编辑器/工具链/仿真返回结果为准，工具自身不伪造；回滚、失败与"未验证"项如实进报告
 
-### 9.3 评估指标（采纳多尝试口径）
+### 10.3 评估指标（采纳多尝试口径）
 
 | 指标 | 定义 | 阶段 1 目标 |
 |------|------|------------|
-| 一次通过率 | 首轮 verify PASS 的案例比例 | 3/3 |
-| 多次尝试成功率 | ≤3 轮内 PASS 的比例，**如实报告尝试次数**（不报"单次最好成绩"） | 3/3 |
+| 一次通过率 | 首轮 verify PASS 的案例比例 | 3/3（硬件）；ESS 独立验收 |
+| 多次尝试成功率 | ≤3 轮内 PASS 的比例，**如实报告尝试次数**（不报"单次最好成绩"） | 3/3（硬件） |
+| ESS 生成-构建成功率 | silicon.yaml→构建→静态检查全过比例 | 案例④ 1/1 |
 | 风险检出率 | 隐藏案例中知识库应检出项的实际检出比例 | eval 框架定义并演示 |
 | 错误建议率 | 人工评审判定的错误建议占比 | eval 框架定义并演示 |
-| 人工评审项 | 接线正确性 / 选型合理性 / BOM 可采购性 | 每案例记录评审日志 |
+| 人工评审项 | 接线正确性 / 选型合理性 / BOM 可采购性 / 固件可读性 | 每案例记录评审日志 |
 
 评估纪律：不采用外部做题类基准的自报成绩作宣传（Razavi-Bench 已饱和；商业自报成绩未独立复现）；隐藏案例须脱敏且授权。
 
 ---
 
-## 10. 调研结论采纳记录
+## 11. 调研结论采纳记录
 
 来源：《硬件AI调研清单-20261209》（调研日期 2026-12-09，50+ 条目）。采纳原则：**模式与知识可借鉴，执行内核保持嘉立创EDA（比赛要求）**。
 
 | 调研结论/条目 | 采纳方式 | 位置 |
 |--------------|---------|------|
-| B 层板级语义模型生态空白（Zephyr DTS/PlatformIO 只服务固件；无 AI 侧通用 schema） | 自建 `board.yaml`，作为核心差异化 | 5.2 / F9 |
+| B 层板级语义模型生态空白（Zephyr DTS/PlatformIO 只服务固件；无 AI 侧通用 schema） | 自建 `board.yaml`，作为核心差异化；Zephyr DTS 作为板级描述格式参考 | 5.2 / F9 / 6.1 |
 | 原理图写入是文件级操作（KiCad IPC 覆盖 PCB 至 v11） | 确认文件直写优先路线 | 1.2 / 4.1 |
 | 学习型布线落后规则型路由器（PCBWorld；JLCPCB 实测最终自写网格布线器） | 自研网格 A\* 规则布线器为主 | 5.6 |
 | easyeda-pro-mcp 批量原子提交 + 自动回滚 | 采纳为写入安全模式 | 5.4 / F10 |
-| easyeda-pro-mcp 架构（编辑器侧极小扩展 + 服务端全部逻辑） | 采纳：Python 侧全部逻辑，invoke 只执行片段 | 6 |
+| easyeda-pro-mcp 架构（编辑器侧极小扩展 + 服务端全部逻辑） | 采纳：Python 侧全部逻辑，invoke 只执行片段 | 7 |
 | ProtoFlow checkpoint 回滚 + 边写边查 | 采纳 | 5.3 / 5.4 / 5.5 |
 | kicad-happy `datasheet-backed` trust gate；11 skills（PDF 原理图/SPICE/44 条 EMC/手册抽取） | 采纳证据等级标签；其 EMC 规则清单作一阶检查表参考（MIT，可参考） | 5.7 / F4 |
 | SheetsData `interface-check`（电平/时序/上拉/电平转换）与 `check_design_fit` | 采纳为 interface-check 规则组 | 5.7 / F3 |
-| oh-my-embedded 5 个常驻计算器（功率/分压/阻抗/引脚映射/去耦） | 采纳为 `tools/calc.py`；引脚映射检查归入 board.yaml（阶段 2） | 7 / F9 |
-| SKiDL：LLM 输出结构化代码而非自然语言；可 diff/可 ERC/可回归 | 采纳结构化中间产物原则 | 1 原则① / 5.8 |
-| PCBWorld-Bench 多尝试成功率口径；99 块 D3-A 零样本回归思路 | 采纳评估口径；回归集扩展列为阶段 2 | 9.3 / F8 |
+| oh-my-embedded 5 个常驻计算器（功率/分压/阻抗/引脚映射/去耦） | 采纳为 `tools/calc.py`；引脚映射检查归入 board.yaml/silicon.yaml | 8 / F9 / 6.2 |
+| SKiDL：LLM 输出结构化代码而非自然语言；可 diff/可 ERC/可回归 | 采纳结构化中间产物原则；并做可选网表交叉验证 | 1 原则① / 5.11 |
+| PCBWorld-Bench 多尝试成功率口径；99 块 D3-A 零样本回归思路 | 采纳评估口径；回归集扩展列为阶段 2 | 10.3 / F8 |
 | PCB-QA：PCB 文件表示方式显著影响 LLM 理解 | 采纳"面向模型结构化表示"原则 | 5.8 |
+| Zephyr Board Porting/devicetree（板级描述现成格式） | ESS Zephyr 目标适配器的 DTS overlay 参考 | 6.1 / 6.5 |
+| Wokwi MCP（官方实验性）、nff（真板/串口 MCP） | ESS 仿真/实板 HIL 后端候选（阶段 2），`HilBackend` 接口预留 | 6.4 |
 | 一阶估算精度约 5~10%，非场求解器 | 写入诚实边界 | 5.10 |
-| Razavi-Bench 饱和（98.33%）；"会做题"≠"会设计" | 不做题类分数宣传 | 1.2 / 9.3 |
+| Razavi-Bench 饱和（98.33%）；"会做题"≠"会设计" | 不做题类分数宣传 | 1.2 / 10.3 |
 | 20~50 条高频接线规则优先 | 阶段 1 目标 25 条起 | 5.7 |
 
-### 10.1 许可与依赖纪律
+### 11.1 许可与依赖纪律
 
 | 类别 | 调研示例 | 本项目用法 |
 |------|---------|-----------|
 | 宽松（MIT/BSD/Apache） | kicad-happy（MIT）、JLC2KiCad_lib（MIT）、SKiDL（MIT）、本仓库依赖库（pyyaml/jsonschema/rich/jinja2/httpx/pypdf/jieba 均为宽松许可） | 可集成/可参考，保留声明 |
+| 厂商 SDK | ST HAL（BSD-3）、ESP-IDF（Apache-2.0）、FreeRTOS（MIT） | 生成的 BSP/驱动代码按其许可链接/分发，保留声明 |
 | 传染（GPL/AGPL） | easyeda2kicad.py（AGPL）、SPICEBridge（GPL-3.0）、PCBWorld 布线引擎（GPL-3.0）、kicad-mcp-pro（AGPL） | **不嵌入本产品**；仅作研究参考 |
 | 闭源商业 | Konnect-EDA、Altium MCP、SheetsData 服务、Inductive/Flux/ProtoFlow | 只作形态参考，不依赖 |
 | 无许可证 | Seeed kicad-mcp-server、nexar-mcp 等 | 默认不用；商用前必须澄清 |
 | 知识内容（版权） | datasheet / 原厂 design guide | 知识库只存"自写规则 + 出处链接 + 必要摘录"，不整篇转载；入仓内容须为自写或授权 |
 | 嘉立创EDA CLI | 客户端 EULA | 以外部程序方式调用，不逆向不分发 |
 
-### 10.2 1000+ 星 MCP/Skill 集成决策
+### 11.2 1000+ 星 MCP/Skill 集成决策
 
 筛选原则：星数只是入围门槛；**相关性、许可证、维护状态优先**（如已停更的 528★ 项目不选、闭源商业不可依赖）。集成方式：内容级（知识导入）> 进程级（可选外部命令）> 运行时强依赖（禁止）。
 
 | 工具 | 星数 | 许可 | 定位 | 决策与方式 |
 |------|------|------|------|-----------|
-| mixelpixx/KiCAD-MCP-Server | 3,851 | MIT（维护模式） | KiCad 全流程 MCP | 不设运行时依赖；阶段 2 经 `EduAdapter` 接 KiCad 后端做交叉验证 |
+| mixelpixx/KiCAD-MCP-Server | 3,851 | MIT（维护模式） | KiCad 全流程 MCP | 不设运行时依赖；阶段 2 经 `EdaAdapter` 接 KiCad 后端做交叉验证 |
 | neka-nat/freecad-mcp | 3,663 | MIT | FreeCAD 机械 | 阶段 2+ 的 F 层外壳路径，外部进程调用，非嵌入 |
 | aklofas/kicad-happy | 1,960 | MIT | 设计审查 Skill（11 skills） | **阶段 1 集成（内容级）**：EMC 一阶/手册陷阱/评审检查表适配导入 knowledge/verification，带出处与 MIT 声明；可执行子集原生实现（5.11） |
 | easyeda2kicad.py | 1,799 | AGPL-3.0 | LCSC→KiCad 库转换 | **不嵌入**（AGPL 传染）；仅文档提示用户可自行安装做逐件核对 |
@@ -499,18 +699,19 @@ hwagent eval     eval/hidden_cases/       # 隐藏案例跑批
 
 ---
 
-## 11. README 要求
+## 12. README 要求
 
 - 首部含标题 `# 嘉立创EDA AI生态热身赛`
 - 四段式项目简述（场景痛点/核心功能/EDA 接入/交付验证）
-- 安装步骤：Python 3.10+、嘉立创EDA专业版 ≥4.1.70、`pip install -e .`、可选 LLM Key 配置
+- 安装步骤：Python 3.10+、嘉立创EDA专业版 ≥4.1.70、`pip install -e .`、可选 LLM Key 配置；ESS 可选工具链（arm-none-eabi-gcc/Renode/OpenOCD）
 - 每个案例：运行命令 + 预期结果（产物路径、验证结论、报告要点）
-- 架构图、board.yaml 与知识库/RAG 说明、约束台账示例、能力阶梯与诚实边界声明、许可纪律
+- 架构图、board.yaml/silicon.yaml 与知识库/RAG 说明、约束台账示例、能力阶梯（硬件 + ESS）与诚实边界声明、许可纪律
+- ESS 快速上手：从原理图到固件的完整命令序列（案例④）
 - 比赛要求映射表（goal.md 各条 → 交付物位置）
 
 ---
 
-## 12. 风险与缓解
+## 13. 风险与缓解
 
 | 风险 | 缓解 |
 |------|------|
@@ -520,23 +721,27 @@ hwagent eval     eval/hidden_cases/       # 隐藏案例跑批
 | 模型能力依赖（复杂任务需强模型，小模型会退化） | 结构化规格约束 LLM 输出空间；关键判定全部由确定性检查器/编辑器完成，模型只提供候选 |
 | 编辑器会话不稳定 | `doctor` 探活、超时重试、会话清理；单测不依赖会话 |
 | 中英文 PDF 抽取质量 | pdftotext/pypdf 双路；抽取失败显式列出（报告"未入库文件"），不静默吞掉 |
-| 许可证污染 | 10.1 许可纪律表；GPL/AGPL 不嵌入；依赖全部为宽松许可 |
+| 许可证污染 | 11.1 许可纪律表；GPL/AGPL 不嵌入；依赖全部为宽松许可 |
 | 版权内容风险 | 知识库只存规则+出处+必要摘录；隐藏案例须脱敏且授权 |
 | 评估过度宣传 | 只用自建评估指标；如实报告多尝试成功率；不用外部做题类基准 |
 | 伴生集成上游漂移（kicad-happy/SKiDL 版本变化、KiCad MCP 维护模式） | 知识快照记录上游版本/commit 并带出处；可选依赖锁定最低版本；外部工具失败仅降级不阻塞主链路 |
 | 媒体学习质量（ASR 口误、OCR 识别错、视觉模型臆读） | 低置信进复核队列不静默采用；一切 `proposed` 门禁；关键结论须回查时间码/页码原文 |
 | 视频平台 ToS 与版权 | 只处理用户提供/授权内容；遵守平台 ToS；只存要点+摘录+出处，不整篇转载文稿 |
+| ESS 工具链不可用（arm-none-eabi-gcc/Renode/OpenOCD 版本差异） | 启动时版本检测；缺失时优雅降级并标注"未构建/未测试"；文档锁定版本并提供容器化说明 |
+| 生成固件正确性/安全性 | 编译+静态检查 0 error 门禁；仿真/实板测试门禁；明确非量产级、无安全认证 |
+| 换型语义差异（DMA/时钟数量、外设存在性） | `mcu_equivalence` 等效表 + 显式"不支持清单/人工迁移清单"；失败不假装成功 |
+| 行业期望管理 | 模板=参考设计+板级配置/节点骨架+文档；算法栈集成现成；报告明示"演示级" |
 
 ---
 
-## 13. 已确认决策记录
+## 14. 已确认决策记录
 
 | 决策点 | 结论 |
 |--------|------|
 | AI 层 | 可插拔 LLM（默认 DeepSeek）+ 确定性降级 |
 | 技术栈 | Python 主控 + JS 片段驱动 EDA（`invoke --code-file`） |
 | PCB 策略 | 自研确定性布局布线 + 编辑器自动布线为辅 |
-| 测试案例 | 555 闪灯从零生成 / 同工程增量改版 / CH340N USB 转串口 |
+| 测试案例 | 硬件：555 闪灯从零生成 / 同工程增量改版 / CH340N USB 转串口；ESS：STM32 最小系统+固件 / 换型迁移 / 行业模板（演示级） |
 | 交付形态 | `hwagent` CLI + HTML 报告 |
 | 架构 | 混合模式（方案 C）：构造走文件、验证走编辑器 |
 | 知识层 | 可信知识库（9+1 目录、规则 Schema 带溯源与证据等级）+ RAG（中英文 PDF/网页，proposed→verified 分级） |
@@ -544,7 +749,11 @@ hwagent eval     eval/hidden_cases/       # 隐藏案例跑批
 | 写入安全 | checkpoint + 原子提交 + 自动回滚（采纳 easyeda-pro-mcp / ProtoFlow 模式） |
 | 反馈 | 评审日志四元组 + 三类修正分流 + 隐藏案例评估框架 |
 | 能力定位 | 四阶能力阶梯，本次交付阶段 1 全链路 + 高阶 Schema 预留 |
-| 调研采纳 | 文件级写入与规则布线器获实证支持；采纳 kicad-happy 证据标签、SheetsData interface-check、oh-my-embedded 计算器、SKiDL 结构化中间产物、PCBWorld 多尝试指标（第 10 节） |
-| 伴生集成 | 1000+ 星工具按"内容级 > 进程级 > 禁止强依赖"接入：kicad-happy(MIT) 知识导入、SKiDL(MIT) 可选交叉验证；KiCad MCP/FreeCAD 阶段 2 预留；AGPL 不嵌入（5.11 / 10.2） |
+| 调研采纳 | 文件级写入与规则布线器获实证支持；采纳 kicad-happy 证据标签、SheetsData interface-check、oh-my-embedded 计算器、SKiDL 结构化中间产物、PCBWorld 多尝试指标（第 11 节） |
+| 伴生集成 | 1000+ 星工具按"内容级 > 进程级 > 禁止强依赖"接入：kicad-happy(MIT) 知识导入、SKiDL(MIT) 可选交叉验证；KiCad MCP/FreeCAD 阶段 2 预留；AGPL 不嵌入（5.11 / 11.2） |
 | 学习媒介 | 文档（阶段 1，网页/PDF/MD/TXT）→ 视频/音频/扫描件（阶段 2，ASR/OCR 可选 extra，字幕优先）→ 视觉模型读图（阶段 3）；一切媒体知识 `proposed` 门禁 + 时间码/页码溯源；规则草案只能经评审升级（5.8） |
-| 许可纪律 | MIT/BSD/Apache 可集成；GPL/AGPL 不嵌入；无许可默认不用；datasheet 只存规则+出处摘录（10.1） |
+| ESS 事实源 | 板级模型（board.yaml + eprj3 网表 + 手册 RAG）为硬件与固件唯一事实源，防原理图/固件漂移 |
+| ESS 生成策略 | 确定性模板生成 BSP/驱动/固件骨架；LLM 只产出结构化固件规格；编译+静态检查+仿真/HIL 门禁 |
+| ESS 目标序 | STM32(HAL) 首目标 → ESP-IDF(FreeRTOS) 第二目标 → Zephyr / linux_rdk(RDK) 预留；迁移先同厂跨系列、后跨架构 |
+| ESS 验证 | 仿真优先（Renode/QEMU/Wokwi，CI 可跑），实板 HIL 可选；实时性以测量为准；不承诺安全认证 |
+| 行业模板 | 飞控=PX4/ArduPilot 板级配置适配方向；UGV=ROS2/TROS+Nav2 节点骨架；不自研姿态控制/自驾算法；演示级交付 |

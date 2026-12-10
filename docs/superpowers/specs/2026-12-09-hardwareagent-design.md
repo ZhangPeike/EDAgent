@@ -64,7 +64,7 @@
 | F2 | **增量改版** | 追加需求后，基于约束台账精准 diff 受影响区域，只改动未锁定部分；锁定约束（板框尺寸、器件位置、选型、限价）完整保留，触碰锁定约束时阻断并请求用户解锁；每次改动前打 **checkpoint**，写入失败/新增 DRC 自动回滚（见 5.4） |
 | F3 | **闭环复验** | 改版/生成后自动重跑编辑器 ERC/DRC/DFM、网表比对、未连接检查与关键指标（BOM 成本、板面积、功耗）复算；**写前**跑接口兼容规则检查（电平/上拉/去耦/时序，见 5.2/5.7）；支持 MCP 类检查设计，如 [Konnect-EDA](https://github.com/Orchis-ai-LLC/Konnect-EDA) 的审查工具形态与 [kicad-happy](https://github.com/aklofas/kicad-happy) 的 PDF 原理图解析/EMC 规则（均为形态参考，不嵌入）；可选 SKiDL 网表交叉验证（见 5.11）；不达标自动修正再验（≤3 轮），输出含评审包的 HTML 报告 |
 | F4 | **可信设计知识库** | 规则工件含适用范围、来源、验证状态与**证据等级**（`datasheet-backed` / `application-note-backed` / `inferred` / `proposed`，借鉴 kicad-happy 的 trust gate 概念）；缺失信息标记假设（Assumptions）并请求补充；RAG 学习的网页/本地内容只能以 `proposed` 状态入库 |
-| F5 | **RAG 学习（文档+视频）** | `hwagent learn` 支持网页 URL、中文/英文 PDF、MD、TXT（阶段 1）；视频/音频（字幕优先→本地 ASR）、扫描件/图片（OCR）、Office 文档与原理图截图（视觉模型）为阶段 2+ 可选抽取器；统一清洗分块+溯源（含页码/时间码）入库，BM25（jieba）+可选 embedding 检索；检索命中作为参考素材（带出处与证据等级）进入规划上下文，**一律 `proposed`，不直接当可执行约束**；`--batch` 清单批量学习 |
+| F5 | **RAG 学习（文档+视频）** | `hwagent learn` 支持网页 URL、中文/英文 PDF、MD、TXT（阶段 1）；视频/音频（字幕优先→本地 ASR）、扫描件/图片（OCR）、Office 文档与原理图截图（视觉模型）为阶段 2+ 可选抽取器；统一清洗分块+溯源（含页码/时间码）入库，BM25（jieba）+可选 embedding 检索；检索命中作为参考素材（带出处与证据等级）进入规划上下文，**一律 `proposed`，不直接当可执行约束**；`--batch` 清单批量学习；框图/原理图等图形按**结构化图**学习（图→图结构+一致性校验，见 5.12） |
 | F6 | **机器可执行约束链** | 约束模型覆盖：层叠与回流、传输线阻抗、拓扑、分组时序预算、SerDes、串扰/EMC、电源完整性（PDN 目标阻抗/去耦）、可制造性——本次交付阶段 1 子集全链路，高阶 Schema 预留 |
 | F7 | **评审反馈闭环** | 工程师评审标记（正确/部分错误/严重错误）+修正理由入库：规范缺失→知识库规则草案；推理问题→案例库+SFT 样本素材；计算错误→工具脚本修复记录；评审日志四元组（需求/输出/修正/结果）长期构成训练集素材 |
 | F8 | **隐藏案例评估** | `hwagent eval` 对脱敏历史案例跑批，统计风险检出率、错误建议率、**一次通过率与多次尝试成功率**（采纳 PCBWorld-Bench 的多尝试口径，如实报告尝试次数；见第 10 节） |
@@ -280,7 +280,7 @@ knowledge/rag/ingest
 ├── office  # docx/pptx/xlsx（阶段 1.5，可选 python-docx/python-pptx/openpyxl）
 ├── ocr     # 扫描 PDF/图片 → OCR（阶段 2，可选 extra：rapidocr 等，中文友好）
 ├── asr     # 视频/音频：字幕优先（yt-dlp 拉取平台字幕）→ faster-whisper 本地转写兜底（阶段 2，可选 extra）
-└── vlm     # 幻灯片/原理图截图理解（视觉模型，阶段 3，可选，需配置视觉 LLM）
+└── vlm     # 幻灯片/原理图截图理解（视觉模型，阶段 3，可选，需配置视觉 LLM；管线见 5.12）
 ```
 
 **溯源 Schema**（每条知识块强制）：`{source_type, uri, fetched_at, locator(页码/章节/时间码区间 00:12:34–00:15:10), extractor, confidence, content_hash, evidence: proposed}`。视频知识可按时间码回查原片，文档知识可按页码回查原文——**无溯源不入库**。
@@ -360,6 +360,72 @@ verify/AuditProvider（审计提供者接口）
 - easyeda2kicad.py（1,799★，AGPL-3.0）：**不嵌入**，仅文档提示用户可自行安装做逐件核对
 - 原 Konnect（1,466★，AGPL，已归档）：仅模式参考，不集成
 
+### 5.12 图形理解：框图/原理图的结构化学习
+
+回答"如何确保 RAG/Agent 看懂设计文档中的框图、原理图"——不依赖模型自觉，靠**三条硬机制**：结构化源优先、图→图结构、图一致性校验器强制兜底。
+
+**核心原则**：
+
+1. **结构化源优先，视觉只作兜底**：本项目自产工程（`.eprj3` 原子/网表）与文本层直接解析，**不经过视觉**；视觉管线只处理无结构来源（PDF 图形、截图、照片）。对自产工程不存在"看不懂"问题
+2. **图 → 图结构，而不是图 → 文字描述**：输出由节点/边/属性组成的机器可校验图（JSON/YAML），自然语言只作辅助注记；Agent 消费的是图，不是形容词
+3. **一切推断带证据**：页码 + bbox + 抽取器 + 置信度；低置信进人工复核队列；一律 `proposed`
+
+**管线**：
+
+```
+PDF/图片 → 版面分析（文本块/图片/矢量图分离，图注关联：图号+标题绑定）
+        → 图元分类（框图 / 原理图 / 表格 / 波形 / 照片）→ 路由
+        ▼
+框图：VLM 按 Schema 抽取（box/arrow/label → nodes/edges JSON）→ 确定性校验
+原理图：矢量路径优先（文本层位号/网标坐标 + PyMuPDF drawings 线段/连接点 → 图重建）
+        → 栅格/照片路径兜底（符号检测 + OCR + 交叉点/跨接判定 + VLM 辅助）
+        → 图一致性校验（强制，见下）
+表格：结构化参数表抽取（引脚表/时序表/电气参数表）——引脚数据首选通道
+```
+
+**原理图理解细节**：
+
+- **矢量 PDF 路径**（阶段 2）：文本层给出位号/网标坐标，`drawings` API 给出线段与连接点圆，按"导线端点吸附 + 连接点优先"重建网络；对嘉立创/Altium 导出的矢量 PDF 效果最好
+- **栅格/照片路径**（阶段 3）：符号检测（调研 circuit-recognition 的 10 类器件 YOLO、SINA 的连通域 + VLM 位号指派为**参考与评估对标**，不直接嵌入）；**交叉线 vs 连接点**判定是经典错误源（SINA 专门处理）；OCR 位号/参数；重建后仍须通过一致性校验
+- **图一致性校验器**（所有路径强制，这是"确保看懂"的关键）：
+  - 每个网络 ≥2 引脚；无悬空网络标号
+  - 位号唯一且与正文/图注互证；电源网络命名规范
+  - 每个符号的引脚数/编号与已知器件一致（parts_cache/知识库比对）
+  - 任一项不通过 → 降低置信、标注 `unresolved`、进人工复核队列，**不得静默采用**
+
+**学习产物 Schema**（进入 references/，可由检索命中）：
+
+```yaml
+diagram_id: DG-SCH-001
+type: schematic            # block | schematic | table | chart | photo
+source: {uri: ".../datasheet.pdf", page: 12, bbox: [x0,y0,x1,y1], render_png: cache/...}
+extractor: vector          # vector | cv | vlm
+confidence: 0.86
+graph:
+  nodes: [{id: U1, type: ic, value: "NE555", bbox: [...]}]
+  edges: [{net: OUT, pins: ["U1.3", "R1.2", "LED1.A"]}]
+checks: {net_consistency: pass, caption_match: pass, pin_count_match: pass, unresolved: []}
+evidence: proposed
+```
+
+**Agent 的消费方式**：
+
+- 检索命中返回结构化图 + 缩略图 + 证据；配置视觉 LLM 时按 bbox 裁剪送模型二次确认（**双通道交叉**：矢量/规则结果 vs 视觉结果，不一致即降置信）
+- 结构化图可作"参考设计"进入 Planner/Netlist Builder（`proposed`，评审后升级）
+- ESS 引脚配置优先取手册引脚**表格**；仅当只有引脚图时走本管线（§6.2）
+
+**评估**（阶段 2 起）：
+
+- 指标：符号/模块召回率、网络连通准确率（与人工标注网表做**图同构比对**）、图注关联准确率、幻觉率（图中不存在的断言）、人工复核工作量
+- 参考基准：调研 circuit-recognition、SINA、kicad-happy（形态参考与评估对标，不嵌入代码）
+
+**阶段**：
+
+- 阶段 2：矢量 PDF 原理图 + 框图 + 表格抽取（含校验）
+- 阶段 3：栅格截图/照片原理图（符号检测 + OCR + VLM 辅助）
+
+**诚实边界**：视觉理解不追求 100%；低置信一律人工复核；照片级原理图识别只作辅助录入，不宣称替代人工抄图或自动保证正确性。
+
 ---
 
 ## 6. 嵌入式软硬件协同子系统（ESS）
@@ -431,6 +497,7 @@ power_on_sequence: []
 - 时钟树由器件手册参数 + 外设需求（波特率/采样率）约束求解，不合法组合（如超频/分频越界）显式报错
 - DMA/IRQ 分配冲突检测（同一流/向量被两外设占用 → 阻断并给替代方案）
 - RTOS 任务表来自固件规格（周期/优先级/WCET 预估），阶段 2 起用测量值回填
+- 手册引脚/封装数据优先取结构化**表格**；仅当手册只有引脚**图**时，走图形理解管线（5.12，产物需复核）
 - 一切推断项进 assumptions（如手册未给出某参数），报告中标注
 
 ### 6.3 BSP/驱动/固件生成与构建门禁
@@ -545,7 +612,7 @@ HardwareAgent/
 │   │                      # fw {init,build,check,test,migrate} / app {new}
 │   ├── planner/           # llm.py (DeepSeek, OpenAI 兼容) + rules_fallback.py + schema.py
 │   ├── board.py           # 板级语义模型（board.yaml 读写与校验）
-│   ├── knowledge/         # 知识库加载/检索/出处与证据校验 + interface_check.py + rag/{ingest,extract,index,search}（extract: text/office/ocr/asr/vlm）
+│   ├── knowledge/         # 知识库加载/检索/出处与证据校验 + interface_check.py + rag/{ingest,extract,index,search}（extract: text/office/ocr/asr/vlm）+ diagram/{layout,classify,block,schematic,validate}（5.12）
 │   ├── ledger.py          # 约束台账
 │   ├── parts.py           # 选型 + parts_cache
 │   ├── netlist.py         # 网表构建
@@ -627,7 +694,7 @@ hwagent app new  drone-fc|ugv-av -o projects/y    # 行业应用模板
 
 ### 10.2 测试分层
 
-- **单元测试**（无需编辑器）：eprj3 读写器、planner 降级、board.yaml 校验、台账、网表、规则检查器（interface-check）、布局/布线器（golden 文件）、safety（原子提交/回滚）、SKiDL 网表导出（golden；未装 skidl 时 skip）、知识导入出处头校验、抽取器接口（text/office/ocr/asr 小样本 fixture；依赖未装时 skip）
+- **单元测试**（无需编辑器）：eprj3 读写器、planner 降级、board.yaml 校验、台账、网表、规则检查器（interface-check）、布局/布线器（golden 文件）、safety（原子提交/回滚）、SKiDL 网表导出（golden；未装 skidl 时 skip）、知识导入出处头校验、抽取器接口（text/office/ocr/asr 小样本 fixture；依赖未装时 skip）、图形理解（矢量 PDF 原理图/框图小样本 fixture，golden 图结构与校验结果；依赖未装时 skip）
 - **ESS 单元测试**：silicon.yaml 校验（时钟合法性/DMA 冲突/IRQ 冲突）、BSP/驱动生成 golden 文件、模板渲染快照
 - **ESS 集成测试**：编译 + 静态检查（需工具链，缺失时 skip 并明示）、仿真测试（Renode/QEMU，CI 可跑）
 - **端到端测试**（需嘉立创EDA）：案例①~③跑真实管线，编辑器 ERC/DRC/DFM 判定 PASS；无编辑器环境自动 skip 并明示
@@ -666,6 +733,7 @@ hwagent app new  drone-fc|ugv-av -o projects/y    # 行业应用模板
 | SKiDL：LLM 输出结构化代码而非自然语言；可 diff/可 ERC/可回归 | 采纳结构化中间产物原则；并做可选网表交叉验证 | 1 原则① / 5.11 |
 | PCBWorld-Bench 多尝试成功率口径；99 块 D3-A 零样本回归思路 | 采纳评估口径；回归集扩展列为阶段 2 | 10.3 / F8 |
 | PCB-QA：PCB 文件表示方式显著影响 LLM 理解 | 采纳"面向模型结构化表示"原则 | 5.8 |
+| circuit-recognition（10 类器件 YOLO+SAM+OCR）、SINA（连通域+VLM 位号指派、交叉点/跨接判定） | 原理图理解管线的形态参考与评估对标（不嵌入代码）；交叉点误判列为经典错误源 | 5.12 |
 | Zephyr Board Porting/devicetree（板级描述现成格式） | ESS Zephyr 目标适配器的 DTS overlay 参考 | 6.1 / 6.5 |
 | Wokwi MCP（官方实验性）、nff（真板/串口 MCP） | ESS 仿真/实板 HIL 后端候选（阶段 2），`HilBackend` 接口预留 | 6.4 |
 | 一阶估算精度约 5~10%，非场求解器 | 写入诚实边界 | 5.10 |
@@ -705,7 +773,7 @@ hwagent app new  drone-fc|ugv-av -o projects/y    # 行业应用模板
 - 四段式项目简述（场景痛点/核心功能/EDA 接入/交付验证）
 - 安装步骤：Python 3.10+、嘉立创EDA专业版 ≥4.1.70、`pip install -e .`、可选 LLM Key 配置；ESS 可选工具链（arm-none-eabi-gcc/Renode/OpenOCD）
 - 每个案例：运行命令 + 预期结果（产物路径、验证结论、报告要点）
-- 架构图、board.yaml/silicon.yaml 与知识库/RAG 说明、约束台账示例、能力阶梯（硬件 + ESS）与诚实边界声明、许可纪律
+- 架构图、board.yaml/silicon.yaml 与知识库/RAG 说明、图形/原理图学习管线（图→图结构+一致性校验）、约束台账示例、能力阶梯（硬件 + ESS）与诚实边界声明、许可纪律
 - ESS 快速上手：从原理图到固件的完整命令序列（案例④）
 - 比赛要求映射表（goal.md 各条 → 交付物位置）
 
@@ -727,6 +795,7 @@ hwagent app new  drone-fc|ugv-av -o projects/y    # 行业应用模板
 | 伴生集成上游漂移（kicad-happy/SKiDL 版本变化、KiCad MCP 维护模式） | 知识快照记录上游版本/commit 并带出处；可选依赖锁定最低版本；外部工具失败仅降级不阻塞主链路 |
 | 媒体学习质量（ASR 口误、OCR 识别错、视觉模型臆读） | 低置信进复核队列不静默采用；一切 `proposed` 门禁；关键结论须回查时间码/页码原文 |
 | 视频平台 ToS 与版权 | 只处理用户提供/授权内容；遵守平台 ToS；只存要点+摘录+出处，不整篇转载文稿 |
+| 图形/视觉理解出错（符号误检、交叉点误判、VLM 臆读） | 图一致性校验器强制（每网≥2引脚/无悬空网标/位号唯一/引脚数比对）；双通道交叉（矢量/规则 vs 视觉）；低置信人工复核；结构化源优先不依赖视觉 |
 | ESS 工具链不可用（arm-none-eabi-gcc/Renode/OpenOCD 版本差异） | 启动时版本检测；缺失时优雅降级并标注"未构建/未测试"；文档锁定版本并提供容器化说明 |
 | 生成固件正确性/安全性 | 编译+静态检查 0 error 门禁；仿真/实板测试门禁；明确非量产级、无安全认证 |
 | 换型语义差异（DMA/时钟数量、外设存在性） | `mcu_equivalence` 等效表 + 显式"不支持清单/人工迁移清单"；失败不假装成功 |
@@ -752,6 +821,7 @@ hwagent app new  drone-fc|ugv-av -o projects/y    # 行业应用模板
 | 调研采纳 | 文件级写入与规则布线器获实证支持；采纳 kicad-happy 证据标签、SheetsData interface-check、oh-my-embedded 计算器、SKiDL 结构化中间产物、PCBWorld 多尝试指标（第 11 节） |
 | 伴生集成 | 1000+ 星工具按"内容级 > 进程级 > 禁止强依赖"接入：kicad-happy(MIT) 知识导入、SKiDL(MIT) 可选交叉验证；KiCad MCP/FreeCAD 阶段 2 预留；AGPL 不嵌入（5.11 / 11.2） |
 | 学习媒介 | 文档（阶段 1，网页/PDF/MD/TXT）→ 视频/音频/扫描件（阶段 2，ASR/OCR 可选 extra，字幕优先）→ 视觉模型读图（阶段 3）；一切媒体知识 `proposed` 门禁 + 时间码/页码溯源；规则草案只能经评审升级（5.8） |
+| 图形理解 | 结构化源优先（eprj3 原子/文本层不经过视觉）；图→图结构 + 一致性校验器强制（不靠模型自觉）；矢量路径优先、视觉兜底；阶段 2 矢量 PDF/框图/表格，阶段 3 栅格照片（5.12） |
 | ESS 事实源 | 板级模型（board.yaml + eprj3 网表 + 手册 RAG）为硬件与固件唯一事实源，防原理图/固件漂移 |
 | ESS 生成策略 | 确定性模板生成 BSP/驱动/固件骨架；LLM 只产出结构化固件规格；编译+静态检查+仿真/HIL 门禁 |
 | ESS 目标序 | STM32(HAL) 首目标 → ESP-IDF(FreeRTOS) 第二目标 → Zephyr / linux_rdk(RDK) 预留；迁移先同厂跨系列、后跨架构 |

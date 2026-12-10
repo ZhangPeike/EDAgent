@@ -1,7 +1,7 @@
 # HardwareAgent 设计文档
 
 - **日期**: 2026-12-09
-- **修订**: 2026-12-10 依据《硬件AI调研清单-20261209》优化（调研引用见第 11 节）；同日增补嵌入式软硬件协同（ESS）能力与系统测试场景 S1（PX4 飞控板）
+- **修订**: 2026-12-10 依据《硬件AI调研清单-20261209》优化（调研引用见第 11 节）；同日增补嵌入式软硬件协同（ESS）能力、系统测试场景 S1（按 DS-012 重设计：STM32H753 + BMI088/ICM-42688-P/ADIS16470）、§5.13 LLM 幻觉防御体系、§5.14 SPICE 仿真子系统、在线器件库主动查询（lib_query）与电源/FPGA/ARM 知识沉淀
 - **比赛**: 嘉立创EDA AI生态热身赛
 - **状态**: 已与需求方逐节确认
 - **关联**: [goal.md](../../../goal.md)
@@ -32,7 +32,7 @@
 | B 板级语义模型 | 引脚复用、电压域、电流预算、连接器针位、必需外围、上电时序 | **空白，需自建** | **自建 `board.yaml`（核心差异化/护城河）** |
 | C 方案推理 | 需求 → 选型 → 接线 → 外围计算 | 碎片化，无统一规则引擎 | 自建规则库 + 检查器（interface-check），LLM 只输出结构化规格 |
 | D 实现 | 原理图/布局/布线/制造文件 | 成熟（KiCad MCP 系 6 个 + EasyEDA 系） | 文件直写 eprj3 + 自研规则布线器；接入 easyeda 系安全模式 |
-| E 验证 | ERC/DRC/SPICE/EMC/热/固件仿真 | 可组合 | 嘉立创编辑器裁判 + 指标复算；SPICE/固件仿真列为阶段 2+ |
+| E 验证 | ERC/DRC/SPICE/EMC/热/固件仿真 | 可组合 | 嘉立创编辑器裁判 + 指标复算 + **SPICE 电路仿真（ngspice 外核，§5.14）**；固件仿真 Renode/QEMU（§6.4） |
 | F 制造与机械 | Gerber/BOM/坐标/外壳 | 基本可用 | 导出 BOM/Gerber；外壳列为后续 |
 | **G 嵌入式软件** | 原理图+手册 → 引脚/时钟/DMA/中断配置、BSP、驱动、固件；编译/静态检查/HIL；换型迁移 | **碎片化**（手写 BSP、厂商 IDE 锁定、换型靠人肉梳理） | **自建 silicon.yaml + 目标适配器 + HIL 闭环（ESS 子系统，§6）** |
 
@@ -60,9 +60,9 @@
 
 | # | 功能 | 说明 |
 |---|------|------|
-| F1 | **构想→工程** | 一句产品描述 → 功能指标（电压/功耗/接口）、器件选型（对接立创商城料号）、成本与结构约束（板框/层数/限价）→ 端到端生成可编辑 `.eprj3` 工程：原理图（符号+连线+网络标号）、PCB（布局+布线）、BOM、Gerber 等全套制造文件 |
+| F1 | **构想→工程** | 一句产品描述 → 功能指标（电压/功耗/接口）、器件选型（**lib_Device 在线主动查询**：关键词/属性搜索→多候选评分矩阵，缓存留痕，见 §7）、成本与结构约束（板框/层数/限价）→ 端到端生成可编辑 `.eprj3` 工程：原理图（符号+连线+网络标号）、PCB（布局+布线）、BOM、Gerber 等全套制造文件 |
 | F2 | **增量改版** | 追加需求后，基于约束台账精准 diff 受影响区域，只改动未锁定部分；锁定约束（板框尺寸、器件位置、选型、限价）完整保留，触碰锁定约束时阻断并请求用户解锁；每次改动前打 **checkpoint**，写入失败/新增 DRC 自动回滚（见 5.4） |
-| F3 | **闭环复验** | 改版/生成后自动重跑编辑器 ERC/DRC/DFM、网表比对、未连接检查与关键指标（BOM 成本、板面积、功耗）复算；**写前**跑接口兼容规则检查（电平/上拉/去耦/时序，见 5.2/5.7）；支持 MCP 类检查设计，如 [Konnect-EDA](https://github.com/Orchis-ai-LLC/Konnect-EDA) 的审查工具形态与 [kicad-happy](https://github.com/aklofas/kicad-happy) 的 PDF 原理图解析/EMC 规则（均为形态参考，不嵌入）；可选 SKiDL 网表交叉验证（见 5.11）；不达标自动修正再验（≤3 轮），输出含评审包的 HTML 报告 |
+| F3 | **闭环复验** | 改版/生成后自动重跑编辑器 ERC/DRC/DFM、网表比对、未连接检查与关键指标（BOM 成本、板面积、功耗）复算；**写前**跑接口兼容规则检查（电平/上拉/去耦/时序，见 5.2/5.7）；**可选 SPICE 电路仿真关卡**（DC 工作点/瞬态，ngspice 外核，见 5.14）；支持 MCP 类检查设计，如 [Konnect-EDA](https://github.com/Orchis-ai-LLC/Konnect-EDA) 的审查工具形态与 [kicad-happy](https://github.com/aklofas/kicad-happy) 的 PDF 原理图解析/EMC 规则（均为形态参考，不嵌入）；可选 SKiDL 网表交叉验证（见 5.11）；不达标自动修正再验（≤3 轮），输出含评审包的 HTML 报告 |
 | F4 | **可信设计知识库** | 规则工件含适用范围、来源、验证状态与**证据等级**（`datasheet-backed` / `application-note-backed` / `inferred` / `proposed`，借鉴 kicad-happy 的 trust gate 概念）；缺失信息标记假设（Assumptions）并请求补充；RAG 学习的网页/本地内容只能以 `proposed` 状态入库 |
 | F5 | **RAG 学习（文档+视频）** | `hwagent learn` 支持网页 URL、中文/英文 PDF、MD、TXT（阶段 1）；视频/音频（字幕优先→本地 ASR）、扫描件/图片（OCR）、Office 文档与原理图截图（视觉模型）为阶段 2+ 可选抽取器；统一清洗分块+溯源（含页码/时间码）入库，BM25（jieba）+可选 embedding 检索；检索命中作为参考素材（带出处与证据等级）进入规划上下文，**一律 `proposed`，不直接当可执行约束**；`--batch` 清单批量学习；框图/原理图等图形按**结构化图**学习（图→图结构+一致性校验，见 5.12） |
 | F6 | **机器可执行约束链** | 约束模型覆盖：层叠与回流、传输线阻抗、拓扑、分组时序预算、SerDes、串扰/EMC、电源完整性（PDN 目标阻抗/去耦）、可制造性——本次交付阶段 1 子集全链路，高阶 Schema 预留 |
@@ -74,7 +74,9 @@
 | F12 | **BSP/驱动/固件生成** | 基于目标适配器（STM32 HAL/ESP-IDF/Zephyr 预留）确定性生成 BSP（时钟/引脚/DMA/IRQ 初始化、链接脚本、启动文件）、外设驱动与业务固件骨架；LLM 只产出结构化固件规格；自动编译 + 静态检查（clang-tidy/cppcheck + 可选 MISRA 子集）门禁（§6.3） |
 | F13 | **软硬件在环（HIL）闭环** | 仿真优先（Renode/QEMU/Wokwi，CI 可跑）+ 实板可选（SWD/OpenOCD/pyOCD + 串口）；自动化测试覆盖硬实时响应（中断延迟/任务抖动）、总线抗干扰（错误注入/恢复）、故障自恢复（看门狗/重启恢复）；同一测试套件跨目标复用（§6.4） |
 | F14 | **跨平台换型迁移** | 主控/外设换型 → 自动追踪受影响时钟树、DMA/中断分配与 RTOS 任务时序 → 外设等效映射 + HAL 抽象适配 → 同一测试套件回归；阶段 2 同厂跨系列，阶段 3 跨架构（§6.5） |
-| F15 | **行业应用样机模板** | 无人机飞控（PX4/ArduPilot 板级配置适配方向）、无人车自动驾驶（ROS2/TROS 节点骨架 + Nav2 集成）；硬件参考设计 + 板级配置/节点骨架 + 集成文档，算法栈集成现成（§6.6）；飞控系统级验证场景 S1（i.MX RT1062 + 双 BMI-088 + PX4 板级适配）见 §6.7 |
+| F15 | **行业应用样机模板** | 无人机飞控（PX4/ArduPilot 板级配置适配方向）、无人车自动驾驶（ROS2/TROS 节点骨架 + Nav2 集成）；硬件参考设计 + 板级配置/节点骨架 + 集成文档，算法栈集成现成（§6.6）；飞控系统级验证场景 S1（Pixhawk FMUv6X 标准 + STM32H753 + BMI088/ICM-42688-P/ADIS16470 三域 IMU 集 + PX4 板级适配）见 §6.7 |
+| F16 | **LLM 幻觉防御体系** | 六层防御：输入约束（Schema 强约束提案）→ 输出确定性校验（器件存在性 live 查询/引脚比对/数值重算/规则引用校验）→ 事实源原则（LLM 不持有持久状态）→ 溯源审计（确定性结论/模型提案/未验证 三分法）→ 幻觉拒绝率评估 → 确定性降级链；LLM 输出永远视为待验证提案，永不直接落盘（§5.13） |
+| F17 | **SPICE 电路仿真** | 网表→SPICE deck 确定性生成 + ngspice（BSD 类许可）外部内核；模型双轨（自建理想模型 + 带出处厂商模型，无模型显式标记不可仿真）；DC 工作点/瞬态断言进闭环复验；阶段 2 AC/容差分析，阶段 3 sim_align 预判对齐（§5.14） |
 
 ---
 
@@ -220,7 +222,8 @@ board:
 
 ```
 format validate → 接口规则检查(interface-check) → ERC → DRC → DFM
-→ 网表比对 → 未连接检查 → 指标门槛 (成本≤限价/面积≤限值)
+→ 网表比对 → 未连接检查 → [可选 SPICE 关卡: DC 工作点/瞬态断言，模型可用才跑，见 5.14]
+→ 指标门槛 (成本≤限价/面积≤限值)
      │ 全过 → PASS
      ├ 有失败 → 错误分类 → 确定性修复策略（间距违规→重布；未连通→重走线；
      │         超成本→按知识库替代规则换料）→ 复验，≤3 轮
@@ -242,9 +245,15 @@ HTML 报告含评审包要素：验证结果矩阵、锁定约束保留清单、
 ```
 hardware-knowledge/
 ├── standards/      # 设计规范、命名、图框、评审归档标准
-├── components/     # 选型规则、参考设计、生命周期/采购风险、mcu_equivalence/（换型等效表）、px4_fmu/（PX4 参考约束与对照，见 6.7）
+├── components/     # 选型规则、参考设计、生命周期/采购风险、mcu_equivalence/（换型等效表）、
+│                   # px4_fmu/（DS-012 FMUv6X 标准约束与对照数据，见 6.7）、adis16470.yaml（接口约束）、
+│                   # spice_models/（SPICE 模型来源与校验状态，见 5.14）
 ├── libraries/      # 受控符号、封装、引脚映射、库校验记录
-├── interfaces/     # 接口设计指南 + interface-check 规则模板（USB/UART/I2C/…）
+├── interfaces/     # 接口设计指南 + interface-check 规则模板，按域组织：
+│                   #   usb/ uart/ i2c/ spi/ can/（通信接口）
+│                   #   power/（LDO vs DCDC 选型、纹波与 PSRR、上电时序与使能链、去耦网络、防反接/ESD/保险丝）
+│                   #   fpga/（电源时序与核电压轨、配置电路 JTAG/QSPI Flash、bank 电压、去耦阵列、时钟管理——Schema 就绪，案例后置）
+│                   #   arm/（最小系统：时钟/复位/BOOT、SWD/JTAG 调试与调试 UART、外设接口模板 STM32/ESP32/RT、上电复位时序）
 ├── stackups/       # 板材、层叠、铜厚、阻抗、厂家能力
 ├── constraints/    # 拓扑/间距/阻抗/过孔/区域规则模板（机器可执行）+ drafts/（规则草案）
 ├── verification/   # ERC/DRC/DFM/bring-up/HIL 检查表、EMC 一阶预判检查表（含 kicad-happy 适配导入，MIT 出处标记）
@@ -265,6 +274,10 @@ hardware-knowledge/
 | 定时/外围 | 555 定时网络 t=1.1·R·C 计算；LED 限流电阻 E24 一档 | 案例①② |
 | 总线终端 | UART TX/RX 交叉连接检查 | CH340N |
 | 电源树 | 压降与电流预算；逐脚电流合计 vs 电源能力 | 全部 |
+| **电源模板（power/）** | LDO vs DCDC 选型（压差/效率/热耗）、纹波与 PSRR、上电时序与使能链、防反接/ESD/保险丝 | 案例①③；电源模块板储备 |
+| **ARM 最小系统（arm/）** | 时钟/复位/BOOT 配置、SWD 调试与调试 UART、外设接口模板（STM32/ESP32/RT）、上电复位时序 | 案例④；ESS 生成联动 |
+| **FPGA（fpga/，模板）** | 电源时序与核电压轨、配置电路 JTAG/QSPI Flash、bank 电压规划、去耦阵列密度、时钟管理 | Schema/模板就绪，无 FPGA 案例（不宣称可用） |
+| SPI 传感器接口 | SPI 模式/时钟上限按器件 datasheet 校验（如 ADIS16470 SCLK 上限约 1MHz 量级，以手册为准）、CS/DRDY 独立性、安装旋转标注 | S1（6.7） |
 | 保护 | 防反接/ESD/保险丝（按接口模板） | 后续 |
 | EMC 一阶 | 地平面完整性、I/O 滤波、板边辐射（一阶预判，非场求解） | 后续 |
 
@@ -426,6 +439,42 @@ evidence: proposed
 
 **诚实边界**：视觉理解不追求 100%；低置信一律人工复核；照片级原理图识别只作辅助录入，不宣称替代人工抄图或自动保证正确性。
 
+### 5.13 LLM 幻觉防御体系（六层）
+
+核心立场：**LLM 输出永远视为待验证提案（proposal），永不直接落盘**。幻觉不是靠提示词约束解决的，而是靠架构——把模型能"编造"的空间压缩到零：
+
+| 层 | 机制 | 说明 |
+|----|------|------|
+| L1 输入约束 | LLM 只产出 **JSON Schema 强约束的结构化提案**（温度低、少样本提示）；上下文只放**带出处的检索结果**，并在提示中明确"不知道就标 `unknown`，缺数据进假设清单"；模型不做自由文本画图/写码 | 压缩输出空间（§1 原则①） |
+| L2 输出确定性校验 | 模型断言**零信任**，逐项复核：① jsonschema 校验不过→重试→降级；② **器件存在性**：料号必须经 `lib_Device.getByLcscIds` live 查询查实（缓存只作降级），查不到即提案作废；③ **引脚存在性**：所有引脚引用与 parts_cache 符号引脚表比对；④ **数值复核**：电阻/分频/波特率等数值全部由 `tools/calc.py` 确定性重算，不一致即拒绝；⑤ **规则引用校验**：引用的规则 ID 必须存在于知识库且 `verification_status` 允许 | 校验失败≥2 次→L6 降级 |
+| L3 事实源原则 | LLM **不持有任何持久状态**；board.yaml / silicon.yaml / constraints.yaml / eprj3 只由确定性代码写入；提案经校验链（proposals → validators → 落盘）才生效 | 与 §5.4 安全写入模式衔接 |
+| L4 溯源与可审计 | 每条模型参与的结论记录（模型版本、检索命中、置信度、prompt 指纹）；报告**三分法**呈现：**确定性结论 / 模型提案（已校验）/ 未验证**——评审者一眼可辨证据强度 | 报告评审包（§5.5） |
+| L5 评估与回归 | eval 指标新增**幻觉拒绝率**：故意注入不存在料号/伪规则/不合法网络，检验系统拒绝比例；同输入同输出回归（温度与请求缓存），防模型升级导致漂移 | §10.3 / eval 框架 |
+| L6 降级链 | 提案校验连续失败→确定性规则引擎（rules_fallback）接管，降级事件如实进报告——**宁可降级，不可编造** | §9 rules_fallback |
+
+**与既有机制的关系**：§5.7 可信知识库（规则即数据）是 L2⑤ 的输入；§5.8 RAG `proposed` 门禁是 L4 的素材侧；§5.12 图一致性校验器是 L2 在图形域的实例；§7 lib_query 是 L2② 的执行通道。
+
+### 5.14 SPICE 电路仿真子系统
+
+定位：闭环复验的第三支柱（ERC/DRC 之外加**电路行为验证**），并兑现阶段 4「仿真对齐」的 `sim_align` 插槽。
+
+**架构**（`hwagent/sim/`）：
+
+- `spice.py`：网表 → SPICE deck **确定性生成器**（器件/网络来自 Netlist Builder 与 parts_cache，参数来自需求规格）
+- `models.py`：模型解析——**双轨带溯源**：① 自建理想/行为模型库（R/C/L/LED/二极管/555 行为模型等，本仓库自写，无许可风险，`evidence: behavioral-ideal`）；② 厂商模型经知识库 `components/spice_models/` 记录**来源链接 + 版本 + 校验状态**（是否随仓分发以其许可为准，默认只存链接，`evidence: datasheet-backed`）；**无模型的器件 → 行为级等效或显式标记"不可仿真"，绝不伪造模型**
+- `runner.py`：ngspice（BSD 类许可）**外部子进程**驱动 + 输出解析；未安装时跳过并在报告标注"未验证（SPICE：ngspice 缺失）"。**不嵌入 PySpice / SPICEBridge（GPL）**；kicad-happy 的 SPICE skill 仅作检查表内容级参考
+- `checks.py`：断言比对（判据来自需求规格，确定性）：DC 工作点电压域合理性、555 振荡频率/占空比 vs t=1.1·R·C 规格、LED 电流 vs 限值
+
+**分析类型（分阶段）**：
+
+- 阶段 1：DC 工作点 + Transient——只仿**模拟子电路**（电源/LED/定时网络）；数字 IC 无模型则划出仿真范围并在报告声明
+- 阶段 2：AC 扫频（PDN 阻抗）、容差分析（Monte Carlo）、温度扫描
+- 阶段 3：**sim_align 对齐**——Agent 预判（interface-check 规则结论）vs SPICE 结果一致性比对，不一致项进人工复核（§5.10 阶段 4 的落地通道）
+
+**接入与命令**：verify 管线可选关卡（§5.5，模型可用才跑，不可用不阻塞）；`hwagent sim projects/x [--analysis op|tran|ac] [--subckt power|timer]`。
+
+**诚实边界**：SPICE 结论依赖模型质量，报告逐条标注 model provenance（datasheet-backed / behavioral-ideal / 不可仿真）；SPICE 不替代 ERC/DRC/DFM。
+
 ---
 
 ## 6. 嵌入式软硬件协同子系统（ESS）
@@ -442,10 +491,10 @@ Silicon Model Builder → silicon.yaml（引脚复用/时钟树/DMA 通道/中�
         │ 换型时由 Migration Engine 重算（6.5）
         ▼
 Target Abstraction（目标适配器）
-  ├── stm32     # STM32 HAL/LL（CubeMX 兼容初始化代码形态）
+  ├── stm32     # STM32 HAL/LL（CubeMX 兼容初始化代码形态）；含 h7 子族（S1 FMUv6X 场景，6.7）
   ├── esp32     # ESP-IDF（FreeRTOS）
   ├── zephyr    # devicetree overlay（阶段 2+；DTS 为板级描述参考格式，调研 3.10.1）
-  ├── nxp_imxrt # i.MX RT1062：NuttX/PX4 板级配置生成（board_config.h/px4board/rc.board_sensors）— 阶段 3，场景 S1（6.7）
+  ├── nxp_imxrt # i.MX RT1062（任务计算机/伴生板方向）：NuttX 板级配置生成 — 未来目标，非 S1
   └── linux_rdk # RDK 类 SoC：设备树片段 + GPIO/字符设备（阶段 3，复用 RDK 文档通道）
         │
         ▼
@@ -550,7 +599,7 @@ power_on_sequence: []
 **范围阶梯**：
 
 - 阶段 2：同厂跨系列（STM32F1 → G4）与 ESP32（FreeRTOS）第二目标
-- 阶段 3：跨架构（ARM ↔ Xtensa ↔ RISC-V），Zephyr/linux_rdk 适配器；nxp_imxrt（NuttX/PX4 板级配置）支撑系统场景 S1
+- 阶段 3：跨架构（ARM ↔ Xtensa ↔ RISC-V），Zephyr/linux_rdk 适配器；系统场景 S1 由 stm32(h7)+px4 支撑（6.7）；nxp_imxrt 为未来独立目标（任务计算机方向）
 
 **原则**：语义差异（外设存在性、时钟能力、DMA 数量）必须显式报告，**不假装迁移成功**；不支持项列入"人工迁移清单"随报告交付。
 
@@ -561,42 +610,47 @@ power_on_sequence: []
 | **无人机飞控** `hwagent app new drone-fc` | 硬件参考设计（MCU+IMU+气压计+磁力计+PWM/DShot 输出+电源监控）+ 板级配置适配骨架（PX4/ArduPilot board config 方向：引脚/传感器总线/输出映射） | **不自研姿态控制/导航算法**；集成 PX4/ArduPilot；阶段 2 演示板级配置生成 |
 | **无人车自动驾驶** `hwagent app new ugv-av` | 感知接口板参考设计（相机/GMSL 或 USB/CAN/以太网/电源）+ ROS2/TROS 节点骨架（传感器驱动节点、底盘控制节点、Nav2 集成）+ 集成文档 | **不自研感知/规划算法**；集成 ROS2/TROS/Nav2（本环境已具备 RDK 文档通道与 ROS 工作区，阶段 2 演示节点骨架） |
 
-交付形态：模板 + 生成器 + 集成文档 + 仿真 demo；样机深度随 ESS 阶段推进，报告中明示"演示级，非量产产品"。飞控方向的**系统级验证场景 S1**（i.MX RT1062 + 双 BMI-088 + PX4 板级适配）见 6.7。
+交付形态：模板 + 生成器 + 集成文档 + 仿真 demo；样机深度随 ESS 阶段推进，报告中明示"演示级，非量产产品"。飞控方向的**系统级验证场景 S1**（Pixhawk FMUv6X 标准 + STM32H753 + BMI088/ICM-42688-P/ADIS16470 + PX4 板级适配）见 6.7。
 
-### 6.7 系统测试场景 S1：PX4 飞控板（i.MX RT1062 + 双 BMI-088）
+### 6.7 系统测试场景 S1：PX4 飞控板（FMUv6X 标准 + STM32H753 + 三域 IMU 集）
 
-**目标**：端到端检验「硬件参考基线上的定制变体 + ESS 板级适配 + PX4 固件构建验证」全链路。这是本项目**最有分量的系统级场景**：飞控对传感器冗余、总线独立性与板级配置正确性要求极严，正好检验我们的约束检查与配置生成能力。
+**目标**：端到端检验「硬件标准基线上的定制变体 + ESS 板级适配 + PX4 固件构建验证」全链路。这是本项目**最有分量的系统级场景**：飞控对传感器冗余、总线独立性与板级配置正确性要求极严，正好检验我们的约束检查与配置生成能力。
 
-**设计输入**：
+**设计输入**（修正说明：早期版本误将 FMUv6X 主控写作 i.MX RT1062；经 DS-012 官方标准核实，FMUv6X 主控为 STM32H753）：
 
-- **参考基线**：公开的 Pixhawk FMUv6X 参考设计（i.MX RT1062 @600MHz、外部 QSPI Flash/SDRAM、INA226 电源监控、8×PWM/DShot、CAN、双遥测 UART、RC 输入、SD/USB）——按发布许可仅存约束与对照数据，不整篇转载
-- **定制项**（相对参考的变体）：IMU 改为**双 BMI-088 冗余**（独立 SPI 总线与 CS、安装旋转差异、独立中断）、气压计/磁力计、连接器与电源树调整
-- **PX4 适配目标**：板级配置目录（`px4board` Kconfig、`board_config.h`、`rc.board_sensors`、传感器驱动使能清单）
+- **参考基线**：Pixhawk **FMUv6X Standard**（DS-012 rev 0.4.0，2022-12-08）——**STM32H753K**（FMU，2MB Flash/1MB RAM）+ **STM32F103**（IO 协处理器，64KB/20KB），三板堆叠（IMU 板 + FMUM + Base）经 IMU FPC 连接器（34pin，BM20B(0.8)-34DP-0.4V3）与 PAB（DS-010）连接；三冗余域独立 LDO 与电源使能（VDD_3V3_SENSORS1-4_EN @ PI11/PD15/PE7/PG8）；标准中的 Sensor Sets（Rev1~5）、IMU 连接器引脚、Full FMUv6X Pinout 作为**结构化对照数据**入库（`hardware-knowledge/components/px4_fmu/`，每条带 DS-012 出处），不整篇转载标准原文、不提交原始 PDF
+- **定制变体（三冗余域保持，用户指定）**：IMU 传感器集 = **BMI088 + ICM-42688-P + ADIS16470**——
+  - BMI088：按标准 Rev1/3/5 位于 SPI3（ACCEL CS1 / GYRO CS2，INT1/INT3），不变
+  - ICM-42688-P：按标准位于 SPI2（CS1，DRDY2 INT2），不变
+  - **ADIS16470 替换 IMU3 槽位**（原 ICM-42649，SPI1 + 独立 CS/DRDY，电源域 1）：ADI 战术级模块，interface-check 必检其接口约束（SCLK 上限约 1MHz 量级、DRDY、独立电源域；精确值以 ADI datasheet 为准入库）；其模块机械尺寸（~42×33mm）与 FMUM 外壳上限（≤31.8×38.8mm，DS-012 Mechanical Design）**冲突**——由 interface-check 暴露，进假设清单并给替代路径（装于 IMU 子板经 FPC 连接 / Base 板 SPI5 外部传感器总线），这正是工具"发现 AI 会漏掉的坑"的价值展示
+- **PX4 适配目标**：px4_fmu-v6x 板级配置（`default.px4board` Kconfig、`board_config.h`、`rc.board_sensors`、传感器驱动使能清单）
 
 **硬件侧（走增量改版能力，非从零全自动）**：
 
-- 在参考工程上执行 `hwagent revise`：器件替换（IMU→双 BMI-088）、新增 SPI/CS 网络、调整 BOM 与板框约束——这正是"原工程精准增量改版"核心卖点的系统级展示
-- interface-check：SPI 模式/电平/去耦、**双 IMU 总线独立性**（禁止共用 CS/总线、中断引脚冲突检查）、RC/PWM/CAN/UART 接口规则
-- 交付关键子电路原理图、约束台账、BOM 成本与变更 diff；**不承诺整板高密度高速自动布线**（明示边界：参考基线 + 关键网络修订）
+- 在 FMUv6X 参考工程上执行 `hwagent revise`：器件替换（IMU3 槽位 ICM-42649 → ADIS16470）、SPI1/CS/DRDY 网络调整、BOM 与约束台账更新——这正是"原工程精准增量改版"核心卖点的系统级展示
+- interface-check：SPI 模式/时钟上限按器件 datasheet（含 ADIS16470 SCLK 约束）、**三域总线独立性**（禁止共用 CS/总线、中断引脚冲突检查、电源域使能独立）、IMU 连接器 34pin 引脚符合 DS-012、RC/PWM/CAN/UART 接口规则
+- 交付关键子电路（IMU 冗余域 + IMU 连接器）原理图、约束台账、BOM 成本与变更 diff；**不承诺整板高密度高速自动布线**（明示边界：参考基线 + 关键网络修订）
 
 **ESS/PX4 侧**：
 
-- `silicon.yaml`（RT1062）：600MHz PLL 时钟树、LPSPI×2（双 BMI-088）、LPI2C（baro/mag）、LPUART×2（遥测）、FlexPWM×8、eDMA 分配、QSPI 启动（无内部 Flash）、上电时序
-- 生成 PX4 板级配置：`default.px4board`、`board_config.h` 片段、`rc.board_sensors`（双 BMI-088 含旋转参数）、传感器驱动使能清单
-- 与 FMUv6X 参考板级文件做**结构化 diff**（引脚/Kconfig/启动条目），**未解释差异 = 0** 才算通过
+- `silicon.yaml`（STM32H753，stm32/h7 族）：HSE 16MHz（PH0/PH1，DS-012 引脚表）、SPI1/2/3/5 分配（ADIS16470/ICM-42688-P/BMI088×2 通道/FRAM）、I2C1~4（GPS/磁力计/气压计/SE050/EEPROM）、CAN1/2、TIM1/3/4/8/12 → FMU_CH1-8、遥测/GPS/Debug UART、eDMA 分配、三域电源使能 GPIO、上电时序；DS-012 未给出的参数（如 SYSCLK 目标频率）→ assumptions 标注，以 STM32H753 datasheet 为准入库
+- 生成 PX4 板级配置：`default.px4board`、`board_config.h` 片段、`rc.board_sensors`（三 IMU 含旋转参数与驱动清单）
+- 与 PX4 仓库 FMUv6X 板级文件做**结构化 diff**（引脚/Kconfig/启动条目），**未解释差异 = 0** 才算通过
 - 构建验证：PX4 工具链下板级配置解析与最小构建（完整 PX4 构建为重量级可选，报告标注）；静态检查 0 error 门禁
 
 **验证与验收**：
 
 | 项 | 判据 |
 |----|------|
-| 双 IMU 冗余拓扑 | 独立总线/CS/中断；旋转配置与安装标注一致；无总线冲突 |
-| 板级配置一致性 | 与 FMUv6X 参考结构化 diff 无未解释差异 |
+| 三域 IMU 冗余拓扑 | BMI088/ICM-42688-P/ADIS16470 各占独立总线/CS/中断/电源域；旋转配置与安装标注一致；无总线冲突 |
+| ADIS16470 接口约束 | SPI 时钟配置 ≤ datasheet 上限；DRDY/CS 独立；机械尺寸冲突已暴露且给出替代路径（假设清单） |
+| DS-012 合规 | IMU 连接器 34pin 引脚、电源域使能、传感器总线分配与标准对照数据一致 |
+| 板级配置一致性 | 与 PX4 FMUv6X 参考结构化 diff 无未解释差异 |
 | 构建/静态检查 | 配置解析+最小构建通过；静态检查 0 error |
 | 仿真/HIL | 无实板：构建+配置单测+SITL 冒烟（通用栈）并标注；有实板：传感器检测、电机输出、看门狗复位测试 |
 | 报告 | 变更 diff、假设清单、未验证项、"非量产/非安全认证"声明 |
 
-**阶段**：E3（系统级）；依赖顺序 E1（生成链）→ E2（仿真/迁移）→ S1。与主链路解耦，独立验收；PX4 软件 BSD-3-Clause、NuttX Apache-2.0，参考设计按其发布许可使用。
+**阶段**：E3（系统级）；依赖顺序 E1（生成链）→ E2（仿真/迁移）→ S1。与主链路解耦，独立验收；PX4 软件 BSD-3-Clause、NuttX Apache-2.0、DS-012 按 Pixhawk SIG 标准许可使用（仅存约束与对照数据）。
 
 ### 6.8 ESS 分阶段与诚实边界
 
@@ -604,7 +658,7 @@ power_on_sequence: []
 |---------|------|------|
 | E1 | silicon.yaml + BSP/驱动/固件生成 + 真实编译 + 静态检查（MCU 最小系统案例） | 阶段 1 加分目标（与主链路解耦，可独立验收） |
 | E2 | 仿真测试闭环（实时性/抗干扰/自恢复）+ 同厂跨系列迁移 + ESP32 第二目标 + 行业模板骨架 | 阶段 2 |
-| E3 | 跨架构迁移（Zephyr/RISC-V）+ nxp_imxrt(PX4) 适配 + **系统场景 S1（PX4 飞控板，6.7）** + 部分实板 HIL | 阶段 3 |
+| E3 | 跨架构迁移（Zephyr/RISC-V）+ **系统场景 S1（PX4 飞控板，stm32h7+px4，6.7）** + 部分实板 HIL；nxp_imxrt 为未来独立目标 | 阶段 3 |
 | E4 | 实板 HIL 矩阵 + 行业样机深入（UGV 节点集成 / 飞控实板联调） | 阶段 3+ |
 
 **诚实边界**（写入 README）：
@@ -623,12 +677,14 @@ power_on_sequence: []
 | CLI 能力 | 用途 |
 |---------|------|
 | `open --headless` | 建立会话（`.eprj3` 文件夹工程双向同步） |
-| `invoke` | 调用编辑器扩展 API：`lib_Device.getByLcscIds`（按料号取器件）、`sch_Drc.check`（ERC）、`pcb_Drc`/`pcb_Dfm.checkDfm`（DRC/DFM）、`sch/pcb_ManufactureData`（BOM/Gerber 导出） |
+| `invoke` | 调用编辑器扩展 API：**`lib_Device` 查询族（已实测可用：`search` / `getByLcscIds` / `searchByProperties` / `searchBySupplierPart` / `batchSearchDevices` / `fetchSupplierPartDevices`）**、`sch_Drc.check`（ERC）、`pcb_Drc`/`pcb_Dfm.checkDfm`（DRC/DFM）、`sch/pcb_ManufactureData`（BOM/Gerber 导出） |
 | `format validate` | `.eprj3` 源文本写前校验（结构/JSON/文档头/必填字段/交叉引用） |
 | `doc api` / `doc format` | 运行时查询 API 与格式规范（不依赖记忆） |
 | `--mcp stdio\|http` | MCP 服务器模式，对接 AI 编码助手生态 |
 
 EDA 适配器分层：`hwagent/eda/base.py` 定义 `EdaAdapter` 接口，`lceda.py` 为嘉立创实现；KiCad 等开源后端可后续接入做交叉验证（调研中 KiCad MCP 系工具仅作**模式参考**，不嵌入本产品）。
+
+**在线器件库主动查询（lib_query 能力族，已实测 `lib_Device` 系列 API 可用）**：适配器封装四个查询原语——关键词搜索（`search`）、料号精确取（`getByLcscIds`）、属性/规格搜索（`searchByProperties`）、批量查询（`batchSearchDevices`，减少往返）。主动查询场景：① 选型阶段按功能指标搜索多候选并出评分矩阵（价格/库存/封装/生命周期）；② interface-check 超成本/缺货时的**替代料发现**；③ 幻觉防御 L2 **器件存在性校验**（live 查询优先于缓存，见 5.13）；④ 查询结果结构化沉淀 parts_cache 与 components 知识（带 fetched_at 溯源）。降级：无 EDA 会话时只读缓存并在报告标注"未在线核对"；查询失败重试、结果一律写 provenance。
 
 **借鉴的姊妹实现**：easyeda-pro-mcp（npm）验证了"编辑器内置极小扩展只执行 JS + 全部工具逻辑在服务端 + 批量原子提交自动回滚"的可行模式——本项目用 lceda-pro CLI 的 invoke 实现同类能力，并采纳其**原子回滚安全模式**（5.4）与"改 bug 不用重装插件"的架构思路（工具逻辑在 Python 侧，编辑器侧只执行片段）。
 
@@ -645,19 +701,20 @@ HardwareAgent/
 ├── pyproject.toml         # pip install -e . (deps: pyyaml/jsonschema/rich/jinja2/httpx/pypdf/jieba; 可选 extra: [skidl])
 ├── hwagent/               # 主包
 │   ├── cli.py             # new / revise / verify / export / status / restore / learn / search / review / eval / board
-│   │                      # fw {init,build,check,test,migrate} / app {new}
+│   │                      # parts / sim / fw {init,build,check,test,migrate} / app {new}
 │   ├── planner/           # llm.py (DeepSeek, OpenAI 兼容) + rules_fallback.py + schema.py
 │   ├── board.py           # 板级语义模型（board.yaml 读写与校验）
 │   ├── knowledge/         # 知识库加载/检索/出处与证据校验 + interface_check.py + rag/{ingest,extract,index,search}（extract: text/office/ocr/asr/vlm）+ diagram/{layout,classify,block,schematic,validate}（5.12）
 │   ├── ledger.py          # 约束台账
-│   ├── parts.py           # 选型 + parts_cache
+│   ├── parts.py           # 选型 + lib_query 主动查询 + parts_cache
 │   ├── netlist.py         # 网表构建
 │   ├── schgen/            # 原理图生成（符号布局+连线）
 │   ├── pcbgen/            # placer.py + router.py + board.py
 │   ├── eprj3/             # 日志格式读写 + atoms + 校验
 │   ├── safety.py          # checkpoint / 原子提交 / 自动回滚
+│   ├── sim/               # [5.14] SPICE：spice.py(deck 生成) + models.py(模型双轨) + runner.py(ngspice) + checks.py(断言)
 │   ├── integrations/      # 伴生集成：kicad_happy_kb.py / skidl_export.py / audit_base.py（MCP 客户端预留）
-│   ├── eda/               # base.py (适配器接口) + lceda.py + session.py
+│   ├── eda/               # base.py (适配器接口) + lceda.py（含 lib_query 查询原语）+ session.py
 │   ├── ess/               # [ESS] 嵌入式软硬件协同
 │   │   ├── silicon.py     # silicon.yaml 模型（引脚/时钟/DMA/IRQ/RTOS）
 │   │   ├── targets/       # 目标适配器：stm32 / esp32 / zephyr / nxp_imxrt / linux_rdk
@@ -697,7 +754,9 @@ hwagent verify   projects/x               # 仅闭环复验
 hwagent export   projects/x --all [--netlist skidl]   # BOM/Gerber；可选 SKiDL 网表导出
 hwagent status   projects/x               # 台账/board.yaml/验证状态
 hwagent board    projects/x               # 查看/编辑板级语义模型
+hwagent parts    <关键词|--lcsc C123>     # 在线器件库主动查询（lib_query，候选评分矩阵；无会话时读缓存并标注）
 hwagent restore  projects/x --to <checkpoint>   # 回滚
+hwagent sim      projects/x [--analysis op|tran|ac] [--subckt power|timer]   # SPICE 仿真（ngspice 缺失时标注跳过）
 hwagent learn    <url|文件>... [--batch sources.yaml]   # 学习入库（网页/中英文 PDF/MD/TXT；OCR/ASR/Office 为可选 extra）
 hwagent search   "查询词"                 # 知识检索（带出处与证据等级）
 hwagent review   projects/x --verdict ok|partial|bad --note … --correction-type spec_gap|reasoning|calculation
@@ -727,13 +786,13 @@ hwagent app new  drone-fc|ugv-av -o projects/y    # 行业应用模板
 | ④ MCU 最小系统+固件（ESS） | `hwagent new "STM32F103C8T6 最小系统板：LED、按键、UART 日志" -o projects/mcu1 && hwagent fw init projects/mcu1 --mcu STM32F103C8T6 && hwagent fw build projects/mcu1 && hwagent fw check projects/mcu1` | 原理图/PCB/BOM + silicon.yaml（72MHz 时钟树/PLL/GPIO 复用/UART1 DMA+IRQ）；BSP/驱动/固件骨架生成；arm-none-eabi-gcc 编译通过；clang-tidy/cppcheck 0 error；报告含引脚映射与时钟树对照表 |
 | ⑤ 换型迁移（ESS） | `hwagent fw migrate projects/mcu1 --to STM32G431CB` | 时钟树/DMA/中断差异清单；silicon.yaml 重算；驱动经 HAL 抽象适配；同一测试套件仿真回归通过；不支持项列入"人工迁移清单" |
 | ⑥ 行业样机（ESS，演示级） | `hwagent app new ugv-av -o projects/ugv1`（或 `drone-fc`） | 硬件参考设计 + 板级配置/节点骨架 + 集成文档；仿真 demo 跑通部分链路；报告明示"演示级，非产品" |
-| ⑦ 系统测试场景 S1：PX4 飞控板（E3） | 参考工程上 `hwagent revise` 定制（双 BMI-088 冗余）→ `hwagent fw init --mcu i.MX RT1062 --target px4` → `hwagent fw build/check` | 关键子电路+约束/BOM 变更 diff；silicon.yaml（600MHz/LPSPI×2/eDMA/QSPI）；PX4 板级配置与 FMUv6X 参考 diff 无未解释差异；构建/静态检查通过；双 IMU 总线独立性检查通过；报告含未验证项（详见 6.7） |
+| ⑦ 系统测试场景 S1：PX4 飞控板（E3，FMUv6X 标准） | FMUv6X 参考工程上 `hwagent revise` 定制（IMU3 槽位 ICM-42649 → ADIS16470，保持 BMI088/ICM-42688-P）→ `hwagent fw init --mcu STM32H753 --target px4` → `hwagent fw build/check` | 关键子电路（IMU 冗余域+连接器）+ 约束/BOM 变更 diff；silicon.yaml（STM32H753：HSE 16MHz/SPI1-5/I2C1-4/CAN/TIM→FMU_CH1-8/三域电源使能）；PX4 板级配置与 px4_fmu-v6x 参考 diff 无未解释差异；构建/静态检查通过；ADIS16470 SCLK 约束检查过、模块尺寸冲突进假设清单并给替代路径；DS-012 合规（IMU 连接器 34pin/电源域使能）；报告含未验证项（详见 6.7） |
 
 ### 10.2 测试分层
 
-- **单元测试**（无需编辑器）：eprj3 读写器、planner 降级、board.yaml 校验、台账、网表、规则检查器（interface-check）、布局/布线器（golden 文件）、safety（原子提交/回滚）、SKiDL 网表导出（golden；未装 skidl 时 skip）、知识导入出处头校验、抽取器接口（text/office/ocr/asr 小样本 fixture；依赖未装时 skip）、图形理解（矢量 PDF 原理图/框图小样本 fixture，golden 图结构与校验结果；依赖未装时 skip）
+- **单元测试**（无需编辑器）：eprj3 读写器、planner 降级、board.yaml 校验、台账、网表、规则检查器（interface-check）、布局/布线器（golden 文件）、safety（原子提交/回滚）、SKiDL 网表导出（golden；未装 skidl 时 skip）、知识导入出处头校验、抽取器接口（text/office/ocr/asr 小样本 fixture；依赖未装时 skip）、图形理解（矢量 PDF 原理图/框图小样本 fixture，golden 图结构与校验结果；依赖未装时 skip）、lib_query 原语（会话 fixture + 缓存降级）、SPICE deck 生成 golden 与结果解析、**幻觉注入**（不存在料号/伪规则/不合法网络必须被 L2 拒绝）
 - **ESS 单元测试**：silicon.yaml 校验（时钟合法性/DMA 冲突/IRQ 冲突）、BSP/驱动生成 golden 文件、模板渲染快照
-- **ESS 集成测试**：编译 + 静态检查（需工具链，缺失时 skip 并明示）、仿真测试（Renode/QEMU，CI 可跑）
+- **ESS 集成测试**：编译 + 静态检查（需工具链，缺失时 skip 并明示）、仿真测试（Renode/QEMU，CI 可跑）、SPICE 集成测试（ngspice 可用时跑；缺失 skip 并明示）
 - **系统场景 S1（E3）**：参考基线约束回归 + PX4 板级配置结构化 diff + 构建验证（参考工程/PX4 工具链缺失时 skip 并明示）
 - **端到端测试**（需嘉立创EDA）：案例①~③跑真实管线，编辑器 ERC/DRC/DFM 判定 PASS；无编辑器环境自动 skip 并明示
 - **验证真实性**：所有 PASS 判定以编辑器/工具链/仿真返回结果为准，工具自身不伪造；回滚、失败与"未验证"项如实进报告
@@ -745,7 +804,8 @@ hwagent app new  drone-fc|ugv-av -o projects/y    # 行业应用模板
 | 一次通过率 | 首轮 verify PASS 的案例比例 | 3/3（硬件）；ESS 独立验收 |
 | 多次尝试成功率 | ≤3 轮内 PASS 的比例，**如实报告尝试次数**（不报"单次最好成绩"） | 3/3（硬件） |
 | ESS 生成-构建成功率 | silicon.yaml→构建→静态检查全过比例 | 案例④ 1/1 |
-| PX4 板级配置一致性（S1） | 与 FMUv6X 参考的结构化 diff 未解释差异数 = 0 | E3 场景目标 |
+| PX4 板级配置一致性（S1） | 与 px4_fmu-v6x 参考的结构化 diff 未解释差异数 = 0 | E3 场景目标 |
+| 幻觉拒绝率 | 故意注入不存在料号/伪规则/不合法网络后被 L2 校验拒绝的比例 | eval 注入用例定义；目标 100% 拒绝或进假设清单 |
 | 风险检出率 | 隐藏案例中知识库应检出项的实际检出比例 | eval 框架定义并演示 |
 | 错误建议率 | 人工评审判定的错误建议占比 | eval 框架定义并演示 |
 | 人工评审项 | 接线正确性 / 选型合理性 / BOM 可采购性 / 固件可读性 | 每案例记录评审日志 |
@@ -783,13 +843,14 @@ hwagent app new  drone-fc|ugv-av -o projects/y    # 行业应用模板
 
 | 类别 | 调研示例 | 本项目用法 |
 |------|---------|-----------|
-| 宽松（MIT/BSD/Apache） | kicad-happy（MIT）、JLC2KiCad_lib（MIT）、SKiDL（MIT）、本仓库依赖库（pyyaml/jsonschema/rich/jinja2/httpx/pypdf/jieba 均为宽松许可） | 可集成/可参考，保留声明 |
+| 宽松（MIT/BSD/Apache） | kicad-happy（MIT）、JLC2KiCad_lib（MIT）、SKiDL（MIT）、ngspice（BSD 类）、本仓库依赖库（pyyaml/jsonschema/rich/jinja2/httpx/pypdf/jieba 均为宽松许可） | 可集成/可参考，保留声明；ngspice 以外部进程调用，PySpice（GPL-3.0）不嵌入 |
 | 厂商 SDK | ST HAL（BSD-3）、ESP-IDF（Apache-2.0）、FreeRTOS（MIT） | 生成的 BSP/驱动代码按其许可链接/分发，保留声明 |
+| 厂商 SPICE 模型 | TI/ADI 等器件模型（许可各异） | 默认只存来源链接+版本+校验状态，是否随仓分发以其许可为准（5.14） |
 | 传染（GPL/AGPL） | easyeda2kicad.py（AGPL）、SPICEBridge（GPL-3.0）、PCBWorld 布线引擎（GPL-3.0）、kicad-mcp-pro（AGPL） | **不嵌入本产品**；仅作研究参考 |
 | 闭源商业 | Konnect-EDA、Altium MCP、SheetsData 服务、Inductive/Flux/ProtoFlow | 只作形态参考，不依赖 |
 | 无许可证 | Seeed kicad-mcp-server、nexar-mcp 等 | 默认不用；商用前必须澄清 |
 | 知识内容（版权） | datasheet / 原厂 design guide | 知识库只存"自写规则 + 出处链接 + 必要摘录"，不整篇转载；入仓内容须为自写或授权 |
-| 公开参考设计 | PX4（BSD-3-Clause）、FMUv6X 原理图/文档（按其发布许可） | 仅存约束与对照数据，不整篇转载；生成产物保留出处声明 |
+| 公开参考设计/标准 | PX4（BSD-3-Clause）、DS-012 Pixhawk Autopilot v6X Standard（Pixhawk SIG，rev 0.4.0） | 仅存约束与对照数据（结构化 YAML 带出处），不整篇转载、不提交原始 PDF；生成产物保留出处声明 |
 | 嘉立创EDA CLI | 客户端 EULA | 以外部程序方式调用，不逆向不分发 |
 
 ### 11.2 1000+ 星 MCP/Skill 集成决策
@@ -826,7 +887,9 @@ hwagent app new  drone-fc|ugv-av -o projects/y    # 行业应用模板
 | `.eprj3` 格式细节逆向偏差 | `doc format` 官方参考 + `format validate` 写前校验 + 编辑器打开实测，三层兜底 |
 | 布线器对复杂电路不收敛 | 案例电路选型保守（555/CH340N）；rip-up-retry；多尝试成功率如实报告；失败项不粉饰 |
 | LLM 不可用/无 Key | 确定性规则引擎降级，全链路测试不依赖网络 |
+| **LLM 幻觉（编造料号/引脚/规则/数值）** | **§5.13 六层防御**：Schema 强约束提案 + L2 确定性校验（lib_query live 存在性/引脚比对/数值重算/规则引用校验）+ 事实源原则（LLM 不落盘）+ 溯源三分法 + 幻觉拒绝率评估 + 降级链 |
 | 模型能力依赖（复杂任务需强模型，小模型会退化） | 结构化规格约束 LLM 输出空间；关键判定全部由确定性检查器/编辑器完成，模型只提供候选 |
+| SPICE 模型缺失/质量差（数字 IC 无模型、厂商模型许可受限） | 模型双轨（自建理想模型 + 带出处厂商模型）；无模型显式标记"不可仿真"，行为级等效需标注；SPICE 关卡可选不阻塞；结论逐条标 provenance |
 | 编辑器会话不稳定 | `doctor` 探活、超时重试、会话清理；单测不依赖会话 |
 | 中英文 PDF 抽取质量 | pdftotext/pypdf 双路；抽取失败显式列出（报告"未入库文件"），不静默吞掉 |
 | 许可证污染 | 11.1 许可纪律表；GPL/AGPL 不嵌入；依赖全部为宽松许可 |
@@ -868,4 +931,8 @@ hwagent app new  drone-fc|ugv-av -o projects/y    # 行业应用模板
 | ESS 目标序 | STM32(HAL) 首目标 → ESP-IDF(FreeRTOS) 第二目标 → Zephyr / linux_rdk(RDK) 预留；迁移先同厂跨系列、后跨架构 |
 | ESS 验证 | 仿真优先（Renode/QEMU/Wokwi，CI 可跑），实板 HIL 可选；实时性以测量为准；不承诺安全认证 |
 | 行业模板 | 飞控=PX4/ArduPilot 板级配置适配方向；UGV=ROS2/TROS+Nav2 节点骨架；不自研姿态控制/自驾算法；演示级交付 |
-| 系统场景 S1 | PX4 飞控板（i.MX RT1062 + 双 BMI-088）：参考基线增量改版 + nxp_imxrt 板级配置生成 + diff/构建验证；不承诺整板高速自动布线；E3 阶段（6.7） |
+| 系统场景 S1 | PX4 飞控板（**DS-012 FMUv6X 标准：STM32H753 + STM32F103 IO**；IMU 集 = BMI088 + ICM-42688-P + **ADIS16470**，三冗余域保持，用户指定）：FMUv6X 参考工程增量改版 + stm32(h7)/px4 板级配置生成 + diff/构建验证；ADIS16470 尺寸冲突由 interface-check 暴露并给替代路径；不承诺整板高速自动布线；E3 阶段（6.7）；RT1062 保留为未来目标（任务计算机方向） |
+| 幻觉防御 | LLM 输出=待验证提案，永不直接落盘；六层防御（输入约束/确定性校验/事实源/溯源三分法/拒绝率评估/降级链），LLM 幻觉靠架构解决不靠提示词（5.13） |
+| SPICE | ngspice（BSD 类）外部内核子进程调用；PySpice/SPICEBridge（GPL）不嵌入；模型双轨带溯源（自建理想 + 厂商链接），无模型显式"不可仿真"；阶段 1 DC+瞬态，阶段 3 sim_align 对齐（5.14） |
+| 在线器件库 | lib_Device 查询族（已实测可用）封装为 lib_query 四原语；用于选型评分/替代料发现/幻觉防御存在性校验；live 优先、缓存降级并标注（7） |
+| 知识沉淀 | interfaces/ 按域组织 power/fpga/arm 三组规则模板：阶段 1 交付 ARM 最小系统+电源基础（服务案例①③④），FPGA 组仅 Schema+模板（不宣称可用） |

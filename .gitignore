@@ -1,0 +1,16 @@
+# 原始标准文档（受 Pixhawk SIG 商标/采用者协议约束，不入库；只存结构化约束数据）
+DS-012*.pdf
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+dist/
+build/
+
+# 工程产物（生成的工程目录与缓存）
+projects/
+eval/results/

@@ -1,0 +1,241 @@
+# Pixhawk FMUv6X Standard —— 结构化约束与对照数据
+# 来源：DS-012 Pixhawk Autopilot v6X Standard, rev 0.4.0 (2022-12-08), Pixhawk SIG
+# 纪律：本文件只存"约束与对照数据"（自写结构化摘录 + 出处），不整篇转载标准原文；
+#       原始 PDF 不入 git（.gitignore）。用途：S1 场景（设计文档 6.7）的合规对照与 diff 基准。
+schema_version: 1
+standard:
+  id: DS-012
+  title: Pixhawk Autopilot v6X Standard
+  revision: 0.4.0
+  revision_date: 2022-12-08
+  publisher: Pixhawk SIG (Dronecode Foundation)
+  source_pages:
+    overview: 5
+    block_diagram: 6
+    features: 6-7
+    mechanical: 8-9
+    sensor_sets: 11-15
+    imu_connector: 17
+    full_pinout: 18-21
+  evidence: datasheet-backed
+
+architecture:            # DS-012 p.5-6
+  fmu_mcu: {part: STM32H753K, flash: 2MB, ram: 1MB, note: "FMUv6X 与 v5X 同架构，基于 STM32H7"}
+  io_mcu: {part: STM32F103, flash: 64KB, ram: 20KB, role: IO 协处理器（IO PWM/RC/Safety）}
+  stack: [IMU board, FMUM, Base]
+  interconnect:
+    imu_link: {name: IMU connector, part: "BM20B(0.8)-34DP-0.4V3", pins: 34, type: FPC}
+    base_link: {name: PAB, standard: DS-010 Pixhawk Autopilot Bus Standard}
+  features:
+    - Secure element SE050 (I2C4, addr 0x48)
+    - Ethernet 高速任务计算机接口
+    - 三冗余域：传感器域总线与电源完全隔离（独立 LDO + 独立电源控制）
+    - 配置数据 FRAM (SPI5)
+    - 电源监控：5V 轨 / CPU 3.3V / 每传感器域 3.3V
+    - 冗余供电：最多三路电源输入
+    - 电池供电 RTC；外部传感器总线 (SPI5)；NFC 需额外 GPIO+5V
+    - 工作温度 -40 ~ +85°C
+  mechanical:            # DS-012 p.8
+    outer_case_max_mm: {w: 31.8, h: 38.8}
+    note: 散热经金属顶盖与 FMUM 微处理器热耦合
+
+# 传感器命名规范（DS-012 p.15-16）
+naming:
+  chip_select: "BUSn_CSn_DEVICE，如 SPI1_nCS1_ICM20602"
+  drdy: "BUSn_DRDYn_DEVICE_INTn，如 SPI2_DRDY2_ISM330_INT2"
+  note: 器件名可能沿用旧名；关键在于 BUSn/CSn/DRDYn/INTn
+
+# 传感器集（DS-012 p.11-15；字段：ref/type/bus/cs_or_addr/drdy/power_domain）
+sensor_sets:
+  rev1:
+    fmu_board:
+      - {ref: U7, name: IMU3, type: ICM20649, bus: SPI1, cs: CS1, drdy: DRDY1, domain: 1}
+      - {ref: U8, name: BARO2, type: BMP388, bus: I2C2, addr: "0x76 @00=0x50", drdy: DRDY1, domain: 2}
+      - {ref: U9, name: FRAM, type: FM25V02A-DG, bus: SPI5, cs: CS1, domain: "FMU_VDD_3.3"}
+      - {ref: U10, name: SE, type: SE050C1HQ1/Z01SCZ, bus: I2C4, addr: "0x48", domain: 4}
+    imu_board:
+      - {ref: U1, name: IMU1, type: BMI088 ACCEL, bus: SPI3, cs: CS1, domain: 3}
+      - {ref: U1, name: IMU1, type: BMI088 GYRO, bus: SPI3, cs: CS2, drdy: "DRDY2 INT3", domain: 3}
+      - {ref: U2, name: MAG2, type: LIS2MDLTR, status: DNP, bus: I2C4, addr: "0x1e", domain: 4}
+      - {ref: U3, name: IMU2, type: ICM-42688-P, bus: SPI2, cs: CS1, drdy: "DRDY2 INT2", domain: 2}
+      - {ref: U4, name: BARO1, type: BMP388, bus: I2C4, addr: "0x77 @00=0x50", domain: 4}
+      - {ref: U5, name: EEPROM, type: EEPROM, bus: I2C4, addr: "0x50", domain: 4}
+      - {ref: U6, name: IMU2, type: ICM20602, status: DNP, bus: SPI2, cs: CS1, drdy: "DRDY2 INT2", domain: 2}
+      - {ref: U7, name: MAG1, type: BMM150, bus: I2C4, addr: "0x10", domain: 4}
+  rev3:
+    fmu_board:
+      - {ref: U7, name: IMU3, type: ICM42670-P, bus: SPI1, cs: CS1, drdy: DRDY1, domain: 1}
+      - {ref: U8, name: BARO2, type: BMP388, bus: I2C2, addr: "0x76 @00=0x50", drdy: DRDY1, domain: 2}
+      - {ref: U9, name: FRAM, type: FM25V02A-DG, bus: SPI5, cs: CS1, domain: "FMU_VDD_3.3"}
+      - {ref: U10, name: SE, type: SE050C1HQ1/Z01SCZ, bus: I2C4, addr: "0x48", domain: 4}
+    imu_board: "同 Rev1（BMI088 SPI3 / ICM-42688-P SPI2 / BMP388+BMM150 I2C4）"
+  rev5:
+    fmu_board:
+      - {ref: U9, name: IMU3, type: ICM42649, bus: SPI1, cs: CS1, drdy: DRDY1, domain: 1}
+      - {ref: U5, name: BARO2, type: CP-20100, bus: I2C2, addr: "0x63 @0xefc8=0x08", drdy: DRDY1, domain: 2}
+      - {ref: U7, name: FRAM, type: FM25V02A-DG, bus: SPI5, cs: CS1, domain: "FMU_VDD_3.3"}
+      - {ref: U10, name: SE, type: SE050C1HQ1/Z01SCZ, bus: I2C4, addr: "0x48", domain: 4}
+    imu_board:
+      - {ref: U3, name: IMU1, type: BMI088 ACCEL, bus: SPI3, cs: CS1, domain: 3}
+      - {ref: U3, name: IMU1, type: BMI088 GYRO, bus: SPI3, cs: CS2, drdy: "DRDY2 INT3", domain: 3}
+      - {ref: U1, name: IMU2, type: ICM-42688-P, bus: SPI2, cs: CS1, drdy: "DRDY2 INT2", domain: 2}
+      - {ref: U2, name: BARO1, type: ICP-20100, bus: I2C4, addr: "0x63 @0xefc8=0x08", domain: 4}
+      - {ref: U5, name: EEPROM, type: EEPROM, bus: I2C4, addr: "0x50", domain: 4}
+      - {ref: U6, name: MAG, type: BMM150, bus: I2C4, addr: "0x10", domain: 4}
+      - {ref: U4, name: MAG2, type: RM3100, bus: I2C4, addr: "0x20", domain: 4}
+
+# IMU 连接器信号清单（DS-012 p.17 原理图；信号级清单可靠，逐脚号见原图核对）
+imu_connector:
+  part: BM20B(0.8)-34DP-0.4V3
+  pins: 34
+  pin_map_status: from_schematic_image_needs_confirmation   # 逐脚号待对照原图二次确认，不臆造
+  signals:
+    spi3_bmi088: [SPI3_DRDY1_BMI088_INT1_ACCEL, SPI3_DRDY2_BMI088_INT3_GYRO,
+                  SPI3_nCS1_BMI088_ACCEL, SPI3_nCS2_BMI088_GYRO,
+                  SPI3_SCK_SENSOR3_BMI088, SPI3_MISO_SENSOR3_BMI088, SPI3_MOSI_SENSOR3_BMI088]
+    spi2_ism330_slot: [SPI2_SCK_SENSOR2_ISM330, SPI2_MISO_SENSOR2_ISM330, SPI2_MOSI_SENSOR2_ISM330,
+                       SPI2_nCS1_ISM330, SPI2_DRDY2_ISM330_INT2]
+    i2c4: [I2C4_SDA_FMU, I2C4_SCL_FMU]
+    power: [VDD_3V3_SENSORS2, VDD_3V3_SENSORS3, VDD_3V3_SENSORS4, VDD_3V3_IN]
+    other: [HEATER, TP3]
+    ground: [M1, M4]
+
+# 全 FMUv6X 引脚表·功能子集（DS-012 p.18-21；字段 [pin, alt_function, class, net]）
+# class: A=ADC, B=USB, C=CAN, D=Debug/Trace, E=ETH, G=GPIO, I=I2C, SD=SDMMC, S=SPI, T=Timer, U=UART, X=OSC
+pinout_subset:
+  spi:
+    - [PA5, SPI1_SCK, S, SPI1_SCK_SENSOR1_ICM20602]
+    - [PB4, SPI1_MISO, S, SPI1_MISO_SENSOR1_ICM20602]
+    - [PB5, SPI1_MOSI, S, SPI1_MOSI_SENSOR1_ICM20602]
+    - [PF2, PF2, G, SPI1_DRDY1_ICM20602]
+    - [PI9, PI9, G, SPI1_nCS1_ICM20602]
+    - [PI1, SPI2_SCK, S, SPI2_SCK_SENSOR2_ISM330]
+    - [PI2, SPI2_MISO, S, SPI2_MISO_SENSOR2_ISM330]
+    - [PI3, SPI2_MOSI, S, SPI2_MOSI_SENSOR2_ISM330]
+    - [PH5, PH5, G, SPI2_nCS1_ISM330]
+    - [PH12, TIM5_CH3, T, SPI2_DRDY2_ISM330_INT2]
+    - [PB2, SPI3_MOSI, S, SPI3_MOSI_SENSOR3_BMI088]
+    - [PC10, SPI3_SCK, S, SPI3_SCK_SENSOR3_BMI088]
+    - [PC11, SPI3_MISO, S, SPI3_MISO_SENSOR3_BMI088]
+    - [PI4, PI4, G, SPI3_nCS1_BMI088_ACCEL]
+    - [PI8, PI8, G, SPI3_nCS2_BMI088_GYRO]
+    - [PI6, PI6, G, SPI3_DRDY1_BMI088_INT1_ACCEL]
+    - [PI7, PI7, G, SPI3_DRDY2_BMI088_INT3_GYRO]
+    - [PE12, SPI4_SCK, S, SPI4_SCK_SENSOR4_BMM150]
+    - [PE13, SPI4_MISO, S, SPI4_MISO_SENSOR4_BMM150]
+    - [PE6, SPI4_MOSI, S, SPI4_MOSI_SENSOR4_BMM150]
+    - [PH15, PH15, G, SPI4_nCS1_BMM150]
+    - [PF3, PF3, G, SPI4_DRDY1_BMM150_DRDY]
+    - [PF7, SPI5_SCK, S, SPI5_SCK_FRAM]
+    - [PF8, SPI5_MISO, S, SPI5_MISO_FRAM]
+    - [PF11, SPI5_MOSI, S, SPI5_MOSI_FRAM]
+    - [PG7, PG7, G, SPI5_nCS1_FRAM]
+    - [PB3, SPI6_SCK, S, SPI6_SCK_EXTERNAL1]
+    - [PA6, SPI6_MISO, S, SPI6_MISO_EXTERNAL1]
+    - [PG14, SPI6_MOSI, S, SPI6_MOSI_EXTERNAL1]
+    - [PI10, PI10, G, SPI6_nCS1_EXTERNAL1]
+    - [PA15, PA15, G, SPI6_nCS2_EXTERNAL1]
+    - [PD11, PD11, G, SPI6_DRDY1_EXTERNAL1]
+    - [PD12, PD12, G, SPI6_DRDY2_EXTERNAL1]
+    - [PF10, PF10, G, SPI6_nRESET_EXTERNAL1]
+  i2c:
+    - [PB7, I2C1_SDA, I, I2C1_SDA_BASE_GPS1_MAG_LED_PM1]
+    - [PB8, I2C1_SCL, I, I2C1_SCL_BASE_GPS1_MAG_LED_PM1]
+    - [PF0, I2C2_SDA, I, I2C2_SDA_BASE_GPS2_MAG_LED_PM2]
+    - [PF1, I2C2_SCL, I, I2C2_SCL_BASE_GPS2_MAG_LED_PM2]
+    - [PH7, I2C3_SCL, I, I2C3_SCL_BASE_MS5611_BARBED_EXTERNAL1]
+    - [PH8, I2C3_SDA, I, I2C3_SDA_BASE_MS5611_BARBED_EXTERNAL1]
+    - [PF14, I2C4_SCL, I, I2C4_SCL_FMU]
+    - [PF15, I2C4_SDA, I, I2C4_SDA_FMU]
+    - [PG5, PG5, G, I2C4_DRDY1_BMP388]
+  can:
+    - [PD0, CAN1_RX, C, CAN1_RX]
+    - [PD1, CAN1_TX, C, CAN1_TX]
+    - [PB6, CAN2_TX, C, CAN2_TX]
+    - [PB12, CAN2_RX, C, CAN2_RX]
+  pwm:
+    - [PE14, TIM1_CH4, T, FMU_CH1]
+    - [PA10, TIM1_CH3, T, FMU_CH2]
+    - [PE11, TIM1_CH2, T, FMU_CH3]
+    - [PA8, TIM1_CH1, T, FMU_CH4]
+    - [PD13, TIM4_CH2, T, FMU_CH5]
+    - [PD14, TIM4_CH3, T, FMU_CH6]
+    - [PH6, TIM12_CH1, T, FMU_CH7]
+    - [PH9, TIM12_CH2, T, FMU_CH8]
+    - [PI5, TIM8_CH1_IN, T, FMU_PPM_INPUT]
+    - [PI0, TIM5_CH4, T, FMU_CAP1]
+    - [PH10, TIM5_CH1, T, SPIX_SYNC]
+    - [PB10, TIM2_CH3, T, HEATER]
+    - [PF9, TIM14_CH1, T, BUZZER_1]
+  uart:
+    - [PE8, UART7_TX, V, UART7_TX_TELEM1]
+    - [PF6, UART7_RX, V, UART7_RX_TELEM1]
+    - [PE9, UART7_RTS, V, UART7_RTS_TELEM1]
+    - [PE10, UART7_CTS, V, UART7_CTS_TELEM1]
+    - [PB9, UART5_TX, V, UART5_TX_TELEM2]
+    - [PD2, UART5_RX, V, UART5_RX_TELEM2]
+    - [PC8, UART5_RTS, V, UART5_RTS_TELEM2]
+    - [PC9, UART5_CTS, V, UART5_CTS_TELEM2]
+    - [PA3, USART2_RX, U, USART2_RX_TELEM3]
+    - [PD5, USART2_TX, U, USART2_TX_TELEM3]
+    - [PD3, USART2_CTS, U, USART2_CTS_TELEM3]
+    - [PD4, USART2_RTS, U, USART2_RTS_TELEM3]
+    - [PB14, USART1_TX, U, USART1_TX_GPS1]
+    - [PB15, USART1_RX, U, USART1_RX_GPS1]
+    - [PE1, UART8_TX, V, UART8_TX_GPS2]
+    - [PE0, UART8_RX, V, UART8_RX_GPS2]
+    - [PD8, USART3_TX, U, USART3_TX_DEBUG]
+    - [PD9, USART3_RX, U, USART3_RX_DEBUG]
+    - [PC6, USART6_TX, U, USART6_TX_TO_IO__NC]
+    - [PC7, USART6_RX, U, USART6_RX_FROM_IO__RC_INPUT]
+    - [PH13, UART4_TX, V, UART4_TX]
+    - [PH14, UART4_RX, V, UART4_RX]
+  power_control:
+    - [PI11, PI11, G, VDD_3V3_SENSORS1_EN]
+    - [PD15, PD15, G, VDD_3V3_SENSORS2_EN]
+    - [PE7, PE7, G, VDD_3V3_SENSORS3_EN]
+    - [PG8, PG8, G, VDD_3V3_SENSORS4_EN]
+    - [PG4, PG4, G, VDD_5V_PERIPH_nEN]
+    - [PE15, PE15, G, VDD_5V_PERIPH_nOC]
+    - [PF12, PF12, G, VDD_5V_HIPOWER_nEN]
+    - [PF13, PF13, G, VDD_5V_HIPOWER_nOC]
+    - [PH2, PH2, G, VDD_3V3_SPEKTRUM_POWER_EN]
+    - [PG15, PG15, G, ETH_POWER_EN]
+    - [PC13, PC13, G, VDD_3V3_SD_CARD_EN]
+    - [PG1, PG1, G, nPOWER_IN_A]
+    - [PG2, PG2, G, nPOWER_IN_B]
+    - [PG3, PG3, G, nPOWER_IN_C]
+  adc_monitor:
+    - [PA0, ADC1_IN0, A, SCALED_VDD_3V3_SENSORS1]
+    - [PA4, ADC1_IN4, A, SCALED_VDD_3V3_SENSORS2]
+    - [PB0, ADC1_IN8, A, SCALED_VDD_3V3_SENSORS3]
+    - [PC2, ADC1_IN12, A, SCALED_VDD_3V3_SENSORS4]
+    - [PB1, ADC1_IN9, A, SCALED_V5]
+    - [PC0, ADC1_IN10, A, ADC1_6V6]
+    - [PC3, ADC1_IN13, A, ADC1_3V3]
+    - [PF4, ADC3_IN14, A, HW_VER_SENSE]
+    - [PF5, ADC3_IN15, A, HW_REV_SENSE]
+    - [PA9, USB_OTG_FS_VBUS, B, VBUS_SENSE]
+  system:
+    - [PH0, OSC_IN, X, 16_MHZ_IN]
+    - [PH1, OSC_OUT, X, 16_MHZ_OUT]
+    - [PC14, OSC32_IN, X, 32KHZ_IN]
+    - [PC15, OSC32_OUT, X, 32KHZ_OUT]
+    - [PA13, SWDIO, D, FMU_SWDIO]
+    - [PA14, SWCLK, D, FMU_SWCLK]
+    - [PE2, PE2, D, TRACECLK]
+    - [PE3, PE3, G, nLED_RED]
+    - [PE4, PE4, G, nLED_GREEN]
+    - [PE5, PE5, G, nLED_BLUE]
+    - [PC12, PC12, G, nARMED]
+    - [PH4, PH4, G, FMU_SAFETY_SWITCH_IN]
+    - [PD10, PD10, G, FMU_nSAFETY_SWITCH_LED_OUT]
+    - [PG0, PG0, G, HW_VER_REV_DRIVE]
+    - [PH3, PH3, G, NFC_GPIO]
+    - [PD6, SDMMC2_CLK, SD, SDMMC2_CLK]
+    - [PD7, SDMMC2_CMD, SD, SDMMC2_CMD]
+    - [PG9, SDMMC2_D0, SD, SDMMC2_D0]
+    - [PG10, SDMMC2_D1, SD, SDMMC2_D1]
+    - [PG11, SDMMC2_D2, SD, SDMMC2_D2]
+    - [PG12, SDMMC2_D3, SD, SDMMC2_D3]
+  note: 本表为功能子集（纯 GPIO 如 PG6/PH11 未列）；完整表见 DS-012 p.18-21

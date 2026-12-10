@@ -1,0 +1,40 @@
+# ADIS16470 接口约束（S1 场景 IMU3 槽位变体）
+# 来源：ADI ADIS16470 datasheet（精确数值待入库核对，当前为约束占位 + 待验证标注）
+# 用途：S1（设计文档 6.7）interface-check 规则的器件侧约束输入
+schema_version: 1
+part: ADIS16470
+vendor: Analog Devices
+category: tactical_grade_imu_module
+status: draft_values_pending_datasheet_verify
+source: {doc: "ADI ADIS16470 datasheet（链接与版本待补）", evidence: datasheet-backed}
+
+interface:
+  bus: SPI            # 全双工，独立 CS，DRDY 数据就绪输出
+  clock: {signal: SCLK, max_order: "1MHz 量级（精确上限以 datasheet 为准，入库核对后更新）", verify: true}
+  cs: 独立片选（不得与其他器件共用）
+  drdy: 独立 DRDY → MCU 外部中断
+  mode: "SPI 模式/CPOL/CPHA 待 datasheet 核对"
+  verify: true
+
+power:
+  domain: 独立电源域（S1 中为电源域 1，经 VDD_3V3_SENSORS1_EN 使能）
+  voltage: {nominal: 3.3, range: "3.0–3.6V（待 datasheet 核对）", verify: true}
+  current: {note: "待 datasheet 核对后回填电流预算", verify: true}
+
+mechanical:
+  form: 模块（带连接器，非可回流芯片）
+  size_mm: {l: 42.2, w: 33.4, h: 10.4, note: "待 datasheet 核对"}
+  conflict: "与 FMUv6X FMUM 外壳上限 ≤31.8×38.8mm（DS-012 p.8）冲突"
+  alternatives:       # interface-check 触发时随假设清单给出的替代路径
+    - mount_on_imu_daughter_board_via_fpc   # 装于 IMU 子板，经 34pin IMU 连接器接入
+    - mount_on_base_via_spi5_external_bus   # 装于 Base 板，走外部传感器总线 SPI5
+
+s1_usage:
+  slot: IMU3（替换 ICM-42649，DS-012 Rev5 FMU Sensor Set）
+  bus_assignment: SPI1（标准 IMU3 总线）+ 独立 CS/DRDY
+  redundancy_domain: 1
+  checks_expected:
+    - SCLK 配置 ≤ datasheet 上限
+    - CS/DRDY 与其他 IMU 域完全独立
+    - 电源域独立使能
+    - 机械尺寸冲突必须暴露并给出 alternatives 之一

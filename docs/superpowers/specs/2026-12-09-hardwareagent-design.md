@@ -57,7 +57,7 @@
 | F2 | **增量改版** | 追加需求后，基于约束台账精准 diff 受影响区域，只改动未锁定部分；锁定约束（板框尺寸、器件位置、选型、限价）完整保留，触碰锁定约束时阻断并请求用户解锁；每次改动前打 **checkpoint**，写入失败/新增 DRC 自动回滚（见 5.4） |
 | F3 | **闭环复验** | 改版/生成后自动重跑编辑器 ERC/DRC/DFM、网表比对、未连接检查与关键指标（BOM 成本、板面积、功耗）复算；**写前**跑接口兼容规则检查（电平/上拉/去耦/时序，见 5.2/5.7）；支持 MCP 类检查设计，如 [Konnect-EDA](https://github.com/Orchis-ai-LLC/Konnect-EDA) 的审查工具形态与 [kicad-happy](https://github.com/aklofas/kicad-happy) 的 PDF 原理图解析/EMC 规则（均为形态参考，不嵌入）；可选 SKiDL 网表交叉验证（见 5.11）；不达标自动修正再验（≤3 轮），输出含评审包的 HTML 报告 |
 | F4 | **可信设计知识库** | 规则工件含适用范围、来源、验证状态与**证据等级**（`datasheet-backed` / `application-note-backed` / `inferred` / `proposed`，借鉴 kicad-happy 的 trust gate 概念）；缺失信息标记假设（Assumptions）并请求补充；RAG 学习的网页/本地内容只能以 `proposed` 状态入库 |
-| F5 | **RAG 学习** | `hwagent learn` 支持网页 URL 与本地文件（中文 PDF、英文 PDF、MD、TXT），清洗分块+溯源入库，BM25（jieba 中文分词）+可选 embedding 检索；检索命中作为参考素材（带出处）进入规划上下文，不直接当可执行约束 |
+| F5 | **RAG 学习（文档+视频）** | `hwagent learn` 支持网页 URL、中文/英文 PDF、MD、TXT（阶段 1）；视频/音频（字幕优先→本地 ASR）、扫描件/图片（OCR）、Office 文档与原理图截图（视觉模型）为阶段 2+ 可选抽取器；统一清洗分块+溯源（含页码/时间码）入库，BM25（jieba）+可选 embedding 检索；检索命中作为参考素材（带出处与证据等级）进入规划上下文，**一律 `proposed`，不直接当可执行约束**；`--batch` 清单批量学习 |
 | F6 | **机器可执行约束链** | 约束模型覆盖：层叠与回流、传输线阻抗、拓扑、分组时序预算、SerDes、串扰/EMC、电源完整性（PDN 目标阻抗/去耦）、可制造性——本次交付阶段 1 子集全链路，高阶 Schema 预留 |
 | F7 | **评审反馈闭环** | 工程师评审标记（正确/部分错误/严重错误）+修正理由入库：规范缺失→知识库规则草案；推理问题→案例库+SFT 样本素材；计算错误→工具脚本修复记录；评审日志四元组（需求/输出/修正/结果）长期构成训练集素材 |
 | F8 | **隐藏案例评估** | `hwagent eval` 对脱敏历史案例跑批，统计风险检出率、错误建议率、**一次通过率与多次尝试成功率**（采纳 PCBWorld-Bench 的多尝试口径，如实报告尝试次数；见第 9 节） |
@@ -250,13 +250,37 @@ hardware-knowledge/
 | 保护 | 防反接/ESD/保险丝（按接口模板） | 后续 |
 | EMC 一阶 | 地平面完整性、I/O 滤波、板边辐射（一阶预判，非场求解） | 后续 |
 
-### 5.8 RAG 学习子系统
+### 5.8 学习子系统（RAG + 文档/视频抽取）
 
-- **命令**: `hwagent learn <url|文件>...`、`hwagent search "<查询>"`、`hwagent learn status`
-- **抽取链**: 网页（HTML→文本）；本地 PDF（中英文文本层：`pdftotext` 优先、pypdf 兜底；扫描件提示需 OCR，不静默丢弃）；MD/TXT 直读
-- **索引**: BM25/TF-IDF（零外部依赖、可复现），中文分词 jieba，英文按词切分；可选 embedding（OpenAI 兼容 API，配置了才启用）
-- **可信分级**: 网络来源内容永远以 `proposed` 入库，仅可被检索引用；工程师评审或附原厂出处后升级 `verified`，并标注证据等级——"来源不明不入生产库"由机制强制
-- **数据表示原则**（调研 PCB-QA 结论：文件表示方式显著影响模型理解效果）：面向模型的数据一律结构化（YAML/JSON/eprj3 原子），不喂整页自由文本
+**命令**: `hwagent learn <url|文件>...`、`hwagent learn --batch sources.yaml`、`hwagent search "<查询>"`、`hwagent learn status`
+
+**可插拔抽取器（Ingestor）**——所有抽取器统一产出「文本块 + 溯源 + `evidence: proposed`」：
+
+```
+knowledge/rag/ingest
+├── text    # HTML/MD/TXT/PDF 文本层（阶段 1 默认：pdftotext 优先、pypdf 兜底）
+├── office  # docx/pptx/xlsx（阶段 1.5，可选 python-docx/python-pptx/openpyxl）
+├── ocr     # 扫描 PDF/图片 → OCR（阶段 2，可选 extra：rapidocr 等，中文友好）
+├── asr     # 视频/音频：字幕优先（yt-dlp 拉取平台字幕）→ faster-whisper 本地转写兜底（阶段 2，可选 extra）
+└── vlm     # 幻灯片/原理图截图理解（视觉模型，阶段 3，可选，需配置视觉 LLM）
+```
+
+**溯源 Schema**（每条知识块强制）：`{source_type, uri, fetched_at, locator(页码/章节/时间码区间 00:12:34–00:15:10), extractor, confidence, content_hash, evidence: proposed}`。视频知识可按时间码回查原片，文档知识可按页码回查原文——**无溯源不入库**。
+
+**质量与门禁**：
+
+- ASR/OCR 置信度低于阈值 → 标记"低置信"，进人工复核队列，不静默采用
+- 抽取失败显式列出（报告"未入库文件/链接"及原因：无字幕/扫描件/乱码/平台拒绝）
+- 去重（content_hash）与语言检测；中文分词 jieba，英文按词切分
+- 索引：BM25/TF-IDF（零外部依赖、可复现）；可选 embedding（OpenAI 兼容 API，配置了才启用）
+- **可信分级不变**：一切网络/媒体来源内容永远以 `proposed` 入库，仅可被检索引用；工程师评审或附原厂出处后升级 `verified`，并标注证据等级
+- **规则草案抽取**（阶段 2）：LLM 从命中块生成规则草案（`constraints/drafts/*.yaml`，`evidence: proposed`，附原文摘录与时间码/页码），只能经 `hwagent review` 升级为可执行规则——学习永不绕过评审
+- **批量/订阅式学习**（阶段 2）：`--batch sources.yaml` 按清单定时拉取（cron 友好）；自主网络检索（搜索 API）列为阶段 3，需先解决 ToS/版权合规
+- **内容政策**：只处理用户提供或明确授权的内容；遵守平台 ToS；只存"规则/要点 + 必要摘录 + 出处"，不整篇转载视频文稿或 datasheet
+
+**数据表示原则**（调研 PCB-QA 结论：文件表示方式显著影响模型理解效果）：面向模型的数据一律结构化（YAML/JSON/eprj3 原子），不喂整页自由文本。
+
+**阶段划分**：阶段 1 = 文本层（网页/PDF/MD/TXT）；阶段 2 = OCR/ASR/Office/规则草案抽取/批量学习；阶段 3 = 视觉模型读图与自主检索。重依赖一律可选 extra，未安装自动降级并标注。
 
 ### 5.9 评审反馈闭环
 
@@ -283,6 +307,7 @@ hwagent review projects/blink1 --verdict partial --note "R3阻值选大了" --co
 
 - 本次交付实现阶段 1 全链路；阶段 2~4 交付 Schema、模板与门槛定义，不是可用功能
 - 照片/PDF 原理图识别（A 层重活）不在阶段 1；阶段 1 只处理"构想文本 + datasheet PDF（RAG）"
+- 视频/音频/扫描件/幻灯片学习（ASR/OCR/视觉模型抽取）不在阶段 1 交付；阶段 2 起以可选 extra 提供，全部以 `proposed` 入库并评审后升级
 - SI/PI/EMC 当前只做一阶规则预判（调研：同类工具一阶估算精度约 5~10%，不是场求解器），不承诺"能过 FCC"类结论
 - 不使用外部做题类基准（如 Razavi-Bench）分数宣传；评估口径见第 9 节
 
@@ -350,7 +375,7 @@ HardwareAgent/
 │   ├── cli.py             # new / revise / verify / export / status / restore / learn / search / review / eval / board
 │   ├── planner/           # llm.py (DeepSeek, OpenAI 兼容) + rules_fallback.py + schema.py
 │   ├── board.py           # 板级语义模型（board.yaml 读写与校验）
-│   ├── knowledge/         # 知识库加载/检索/出处与证据校验 + interface_check.py + rag/ (learn/index/search)
+│   ├── knowledge/         # 知识库加载/检索/出处与证据校验 + interface_check.py + rag/{ingest,extract,index,search}（extract: text/office/ocr/asr/vlm）
 │   ├── ledger.py          # 约束台账
 │   ├── parts.py           # 选型 + parts_cache
 │   ├── netlist.py         # 网表构建
@@ -386,7 +411,7 @@ hwagent export   projects/x --all [--netlist skidl]   # BOM/Gerber；可选 SKiD
 hwagent status   projects/x               # 台账/board.yaml/验证状态
 hwagent board    projects/x               # 查看/编辑板级语义模型
 hwagent restore  projects/x --to <checkpoint>   # 回滚
-hwagent learn    <url|文件>...            # RAG 学习入库（中英文 PDF/网页/MD/TXT）
+hwagent learn    <url|文件>... [--batch sources.yaml]   # 学习入库（网页/中英文 PDF/MD/TXT；OCR/ASR/Office 为可选 extra）
 hwagent search   "查询词"                 # 知识检索（带出处与证据等级）
 hwagent review   projects/x --verdict ok|partial|bad --note … --correction-type spec_gap|reasoning|calculation
 hwagent eval     eval/hidden_cases/       # 隐藏案例跑批
@@ -408,7 +433,7 @@ hwagent eval     eval/hidden_cases/       # 隐藏案例跑批
 
 ### 9.2 测试分层
 
-- **单元测试**（无需编辑器）：eprj3 读写器、planner 降级、board.yaml 校验、台账、网表、规则检查器（interface-check）、布局/布线器（golden 文件）、safety（原子提交/回滚）、SKiDL 网表导出（golden；未装 skidl 时 skip）、知识导入出处头校验
+- **单元测试**（无需编辑器）：eprj3 读写器、planner 降级、board.yaml 校验、台账、网表、规则检查器（interface-check）、布局/布线器（golden 文件）、safety（原子提交/回滚）、SKiDL 网表导出（golden；未装 skidl 时 skip）、知识导入出处头校验、抽取器接口（text/office/ocr/asr 小样本 fixture；依赖未装时 skip）
 - **端到端测试**（需嘉立创EDA）：3 案例跑真实管线，编辑器 ERC/DRC/DFM 判定 PASS；无编辑器环境自动 skip 并明示
 - **验证真实性**：所有 PASS 判定以编辑器返回结果为准，工具自身不伪造；回滚与失败项如实进报告
 
@@ -499,6 +524,8 @@ hwagent eval     eval/hidden_cases/       # 隐藏案例跑批
 | 版权内容风险 | 知识库只存规则+出处+必要摘录；隐藏案例须脱敏且授权 |
 | 评估过度宣传 | 只用自建评估指标；如实报告多尝试成功率；不用外部做题类基准 |
 | 伴生集成上游漂移（kicad-happy/SKiDL 版本变化、KiCad MCP 维护模式） | 知识快照记录上游版本/commit 并带出处；可选依赖锁定最低版本；外部工具失败仅降级不阻塞主链路 |
+| 媒体学习质量（ASR 口误、OCR 识别错、视觉模型臆读） | 低置信进复核队列不静默采用；一切 `proposed` 门禁；关键结论须回查时间码/页码原文 |
+| 视频平台 ToS 与版权 | 只处理用户提供/授权内容；遵守平台 ToS；只存要点+摘录+出处，不整篇转载文稿 |
 
 ---
 
@@ -519,4 +546,5 @@ hwagent eval     eval/hidden_cases/       # 隐藏案例跑批
 | 能力定位 | 四阶能力阶梯，本次交付阶段 1 全链路 + 高阶 Schema 预留 |
 | 调研采纳 | 文件级写入与规则布线器获实证支持；采纳 kicad-happy 证据标签、SheetsData interface-check、oh-my-embedded 计算器、SKiDL 结构化中间产物、PCBWorld 多尝试指标（第 10 节） |
 | 伴生集成 | 1000+ 星工具按"内容级 > 进程级 > 禁止强依赖"接入：kicad-happy(MIT) 知识导入、SKiDL(MIT) 可选交叉验证；KiCad MCP/FreeCAD 阶段 2 预留；AGPL 不嵌入（5.11 / 10.2） |
+| 学习媒介 | 文档（阶段 1，网页/PDF/MD/TXT）→ 视频/音频/扫描件（阶段 2，ASR/OCR 可选 extra，字幕优先）→ 视觉模型读图（阶段 3）；一切媒体知识 `proposed` 门禁 + 时间码/页码溯源；规则草案只能经评审升级（5.8） |
 | 许可纪律 | MIT/BSD/Apache 可集成；GPL/AGPL 不嵌入；无许可默认不用；datasheet 只存规则+出处摘录（10.1） |

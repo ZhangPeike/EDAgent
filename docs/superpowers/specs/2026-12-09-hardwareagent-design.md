@@ -1,6 +1,7 @@
 # HardwareAgent 设计文档
 
 - **日期**: 2026-12-09
+- **修订**: 2026-12-10 依据《硬件AI调研清单-20261209》优化（调研引用见第 10 节）
 - **比赛**: 嘉立创EDA AI生态热身赛
 - **状态**: 已与需求方逐节确认
 - **关联**: [goal.md](../../../goal.md)
@@ -13,9 +14,30 @@
 
 设计哲学（三条不动摇的原则）：
 
-1. **AI 只做拆解，不做画图**——LLM 输出结构化需求规格（JSON Schema 约束），原理图/PCB 生成全部为确定性代码，保证测试可复现。
-2. **可信知识库**——规则的唯一来源是带溯源（来源、适用范围、验证状态）的结构化知识工件；缺失信息时标记假设并请求补充，绝不编造约束。
+1. **AI 只做拆解，不做画图**——LLM 输出结构化需求规格（JSON Schema 约束，机器可校验），原理图/PCB 生成全部为确定性代码，保证测试可复现。调研印证：让模型直接输出自然语言"图"易出错（JLCPCB 公开实测中出现双运放叠放、网络标签重叠短路、7 处边距违规，最终仍需自写网格布线器），**结构化中间产物 + 确定性执行**是当前唯一可靠路径。
+2. **可信知识库**——规则的唯一来源是带溯源（来源、适用范围、验证状态、证据等级）的结构化知识工件；缺失信息时标记假设并请求补充，绝不编造约束。
 3. **编辑器做裁判**——文件直写负责快速确定性构造，嘉立创EDA编辑器负责最终裁决（ERC/DRC/DFM/导出），两条路径互为校验。
+
+### 1.1 能力定位（调研 A~F 能力位）
+
+调研结论：现成生态在"执行"（D）和"审查"（E）两端已扎实，中间"理解板子 + 推导接线"（B/C）几乎是空的。本项目聚焦填补 B/C，执行与验证复用成熟模式：
+
+| 能力位 | 含义 | 现成生态 | 本项目 |
+|--------|------|---------|--------|
+| A 输入解析 | 板照片/PDF/规格书 → 结构化描述 | 半成品（识别到"元件+图上连接"，不到"可推理的板"） | 阶段 1：构想文本 + datasheet RAG（中英文 PDF）；照片/PDF 原理图识别列为后续 |
+| B 板级语义模型 | 引脚复用、电压域、电流预算、连接器针位、必需外围、上电时序 | **空白，需自建** | **自建 `board.yaml`（核心差异化/护城河）** |
+| C 方案推理 | 需求 → 选型 → 接线 → 外围计算 | 碎片化，无统一规则引擎 | 自建规则库 + 检查器（interface-check），LLM 只输出结构化规格 |
+| D 实现 | 原理图/布局/布线/制造文件 | 成熟（KiCad MCP 系 6 个 + EasyEDA 系） | 文件直写 eprj3 + 自研规则布线器；接入 easyeda 系安全模式 |
+| E 验证 | ERC/DRC/SPICE/EMC/热/固件仿真 | 可组合 | 嘉立创编辑器裁判 + 指标复算；SPICE/固件闭环列为阶段 2+ |
+| F 制造与机械 | Gerber/BOM/坐标/外壳 | 基本可用 | 导出 BOM/Gerber；外壳列为后续 |
+
+### 1.2 调研实证支撑的架构选择
+
+| 调研事实 | 对本项目的意义 |
+|---------|--------------|
+| 原理图写入是文件级操作（KiCad 9/10 IPC API 仅覆盖 PCB Editor，原理图 API 与 headless 要到 KiCad 11） | 证实**文件直写优先**路线正确；嘉立创 `.eprj3` 文本格式正好支持增量写与 Git diff |
+| 学习型/agent 布线全面落后规则型路由器（PCBWorld 论文结论） | 证实**自研网格 A\* 规则布线器为主**的选择；编辑器布线仅作人工兜底 |
+| "会做题"≠"会设计"（Razavi-Bench 已饱和 98.33%，但无基准测"给定开发板+需求，接线选型对不对"） | 不用做题类分数宣传；评估用自建案例 + 隐藏案例（第 9 节） |
 
 ---
 
@@ -32,13 +54,15 @@
 | # | 功能 | 说明 |
 |---|------|------|
 | F1 | **构想→工程** | 一句产品描述 → 功能指标（电压/功耗/接口）、器件选型（对接立创商城料号）、成本与结构约束（板框/层数/限价）→ 端到端生成可编辑 `.eprj3` 工程：原理图（符号+连线+网络标号）、PCB（布局+布线）、BOM、Gerber 等全套制造文件 |
-| F2 | **增量改版** | 追加需求后，基于约束台账精准 diff 受影响区域，只改动未锁定部分；锁定约束（板框尺寸、器件位置、选型、限价）完整保留，触碰锁定约束时阻断并请求用户解锁 |
-| F3 | **闭环复验** | 改版/生成后自动重跑编辑器 ERC/DRC/DFM、网表比对、未连接检查与关键指标（BOM 成本、板面积、功耗）复算；不达标自动修正再验（≤3 轮），输出含评审包的 HTML 报告 |
-| F4 | **可信设计知识库** | 规则工件含适用范围、来源、验证状态；缺失信息标记假设（Assumptions）并请求补充；RAG 学习的网页/本地内容只能以 `proposed` 状态入库 |
+| F2 | **增量改版** | 追加需求后，基于约束台账精准 diff 受影响区域，只改动未锁定部分；锁定约束（板框尺寸、器件位置、选型、限价）完整保留，触碰锁定约束时阻断并请求用户解锁；每次改动前打 **checkpoint**，写入失败/新增 DRC 自动回滚（见 5.4） |
+| F3 | **闭环复验** | 改版/生成后自动重跑编辑器 ERC/DRC/DFM、网表比对、未连接检查与关键指标（BOM 成本、板面积、功耗）复算；**写前**跑接口兼容规则检查（电平/上拉/去耦/时序，见 5.2/5.7）；支持 MCP 类检查设计，如 [Konnect-EDA](https://github.com/Orchis-ai-LLC/Konnect-EDA) 的审查工具形态与 [kicad-happy](https://github.com/aklofas/kicad-happy) 的 PDF 原理图解析/EMC 规则（均为形态参考，不嵌入）；不达标自动修正再验（≤3 轮），输出含评审包的 HTML 报告 |
+| F4 | **可信设计知识库** | 规则工件含适用范围、来源、验证状态与**证据等级**（`datasheet-backed` / `application-note-backed` / `inferred` / `proposed`，借鉴 kicad-happy 的 trust gate 概念）；缺失信息标记假设（Assumptions）并请求补充；RAG 学习的网页/本地内容只能以 `proposed` 状态入库 |
 | F5 | **RAG 学习** | `hwagent learn` 支持网页 URL 与本地文件（中文 PDF、英文 PDF、MD、TXT），清洗分块+溯源入库，BM25（jieba 中文分词）+可选 embedding 检索；检索命中作为参考素材（带出处）进入规划上下文，不直接当可执行约束 |
 | F6 | **机器可执行约束链** | 约束模型覆盖：层叠与回流、传输线阻抗、拓扑、分组时序预算、SerDes、串扰/EMC、电源完整性（PDN 目标阻抗/去耦）、可制造性——本次交付阶段 1 子集全链路，高阶 Schema 预留 |
 | F7 | **评审反馈闭环** | 工程师评审标记（正确/部分错误/严重错误）+修正理由入库：规范缺失→知识库规则草案；推理问题→案例库+SFT 样本素材；计算错误→工具脚本修复记录；评审日志四元组（需求/输出/修正/结果）长期构成训练集素材 |
-| F8 | **隐藏案例评估** | `hwagent eval` 对脱敏历史案例跑批，统计风险检出率、错误建议率（本次交付评估框架+示例用例） |
+| F8 | **隐藏案例评估** | `hwagent eval` 对脱敏历史案例跑批，统计风险检出率、错误建议率、**一次通过率与多次尝试成功率**（采纳 PCBWorld-Bench 的多尝试口径，如实报告尝试次数；见第 9 节） |
+| F9 | **板级语义模型** | 每个工程维护 `board.yaml`：引脚复用表、电压域与电平标准、逐脚/整板电流预算、连接器针位、必需外围（晶振/去耦/上拉/复位/BOOT）、上电时序；是方案推理与规则检查的输入，缺失信息记入假设清单（调研 B 层生态空白，本项目自建——核心差异化） |
+| F10 | **安全写入模式** | 借鉴 easyeda-pro-mcp 的"批量原子提交 + 自动回滚"：一批图元变更要么全应用要么全不应用；写入后立即快检，出现网络短路/新增 DRC 错误自动回滚至 checkpoint（与 EDA 无关的通用安全模式） |
 
 ---
 
@@ -51,9 +75,13 @@
     │
     ▼
 Planner (LLM, DeepSeek 默认 / OpenAI 兼容端点可插拔; 降级→确定性规则库)
-    │ 结构化需求规格 (JSON Schema)     ──缺失信息──▶ Assumptions 假设清单
+    │ 结构化需求规格 (JSON Schema, 机器可校验)   ──缺失信息──▶ Assumptions 假设清单
     ▼
-Knowledge Resolver ◀──▶ hardware-knowledge/ (规则检索、出处校验、RAG 命中)
+Board Model Builder (board.yaml: 引脚复用/电压域/电流预算/连接器针位/上电时序)
+    │
+    ▼
+Knowledge Resolver ◀──▶ hardware-knowledge/ (规则检索、出处与证据等级校验、RAG 命中、
+    │                     interface-check: 电平/上拉/去耦/时序兼容性)
     │ 机器可执行约束集 + 选型规则
     ▼
 Constraint Ledger (constraints.yaml: 锁定约束台账)
@@ -62,18 +90,20 @@ Constraint Ledger (constraints.yaml: 锁定约束台账)
 Part Selector ──(一次 headless 会话, LCSC 料号→parts_cache)──▶ Component DB (JSON)
     │
     ▼
-Netlist Builder (纯 Python) → Schematic Writer (文本直写 .esch2)
-    → PCB Writer (布局器 placer + 布线器 router, .epcb2)
-    → lceda-pro format validate (写前校验)
-    │
+Netlist Builder (纯 Python + 规则检查器：电平兼容/上拉范围/去耦/总线终端)
+    │ checkpoint 快照
+    ▼
+Schematic Writer → PCB Writer (placer + router) → lceda-pro format validate
+    │ 原子提交（整批应用或整体回滚）
+    │ 写后立即快检：新增短路/网络冲突/DRC 错误？──是──▶ 自动回滚至 checkpoint
     ▼
 EDA Session (headless): ERC / DRC / DFM / 网表比对 / BOM / Gerber 导出   [嘉立创EDA]
     │
     ▼
-Verify Loop (≤3 轮: 失败分类→确定性修复→复验; 3 轮仍败→如实报告)
+Verify Loop (≤3 轮: 失败分类→确定性修复→复验; 3 轮仍败→如实报告+回滚可用)
     │
     ▼
-Report (HTML 评审包) + 工程目录 (.eprj3 + BOM + Gerber + 台账 + 报告)
+Report (HTML 评审包) + 工程目录 (.eprj3 + BOM + Gerber + 台账 + board.yaml + 报告)
 ```
 
 ### 4.2 产物工程目录
@@ -81,8 +111,10 @@ Report (HTML 评审包) + 工程目录 (.eprj3 + BOM + Gerber + 台账 + 报告)
 ```
 projects/blink1/
 ├── project.eprj3/        # 嘉立创EDA文件夹工程（可编辑、Git 友好）
+├── board.yaml            # 板级语义模型（引脚/电压域/电流预算/连接器/外围/时序）
 ├── constraints.yaml      # 约束台账
 ├── requirements.yaml     # 需求规格（AI 拆解产物，含假设清单）
+├── checkpoints/          # 改动前快照（可一键回滚）
 ├── reviews/              # 评审日志（四元组）
 ├── parts_cache/          # 器件数据缓存（LCSC 料号→符号/封装/引脚）
 ├── bom/                  # BOM 导出
@@ -117,58 +149,116 @@ projects/blink1/
 
 约束类型：`board_outline` / `layer_count` / `component_selection` / `component_position` / `cost_limit` / `net_rule`（线宽/阻抗）/ `stackup`。
 
-### 5.2 增量改版算法（六步）
+### 5.2 板级语义模型（board.yaml）
+
+调研指出的生态空白层。不是"约束台账"的重复——台账是**用户意图的锁定项**，board.yaml 是**电路自身可被推理的语义**：
+
+```yaml
+board:
+  name: blink1
+  supply:
+    rails: [{name: 5V, source: USB_VBUS, budget_ma: 100, tolerance: ±5%}]
+    power_tree: []                          # 有稳压链时必填（from/to/method/part/压降）
+  connectors:
+    - ref: J1
+      type: USB_A
+      pins: {1: VBUS, 2: D-, 3: D+, 4: GND}
+  pins: []                                  # 带 MCU 时：引脚复用与冲突表（mcu_pin/signal/shared_bus）
+  peripherals:                              # 必需外围，规则引擎按此检查是否缺失
+    - {kind: decoupling, for: U1, value: 100nF, placement: "≤3mm"}
+    - {kind: timing_rc, for: U1, expr: "t=1.1·R·C"}   # 555 定时网络
+  power_on_sequence: []                     # 上电时序与使能链
+  assumptions: []                           # 未能确认项（进报告"假设清单"，防编造）
+```
+
+用途：① 作为接口规则检查的输入（见 5.7 interface-check 规则）；② 增量改版时判断"变更影响面"；③ 报告中呈现"系统理解"给评审者核对。带 MCU 的板才需要引脚复用表，本阶段案例（555/CH340N）不需要——Schema 已就绪，属阶段 2 能力。
+
+### 5.3 增量改版算法（七步）
 
 1. **需求解析** → 变更意图（add/remove/modify 功能项）
-2. **知识解析** → 映射到设计实体（器件/网络/约束），规则出处校验
+2. **知识解析** → 映射到设计实体（器件/网络/约束/board.yaml 语义），规则出处与证据等级校验
 3. **冲突检测** → 触碰 `locked` 约束？→ 阻断并报告，请求用户解锁（绝不静默修改锁定约束）
 4. **最小编辑计划** → 只列受影响实体
-5. **增量应用** → `.eprj3` 日志式格式：对受影响图元追加新 ticket 记录，其余文件字节不动（Git diff 可读）
-6. **闭环复验** → 重跑 ERC/DRC/DFM + 受影响指标（成本增量/板面积/功耗）
+5. **checkpoint 快照** → 改动前保存工程目录副本（时间戳命名，可一键回滚）
+6. **增量应用（原子提交）** → `.eprj3` 日志式格式：对受影响图元追加新 ticket 记录，其余文件字节不动（Git diff 可读）；一批变更要么全应用要么整体回滚
+7. **闭环复验** → 重跑 ERC/DRC/DFM + 受影响指标（成本增量/板面积/功耗）；失败按 5.5 修复，超限回滚至 checkpoint
 
-### 5.3 闭环复验（Verify Loop）
+### 5.4 安全写入模式（原子提交 + 自动回滚）
+
+借鉴 easyeda-pro-mcp 的批量原子模式与 ProtoFlow 的 checkpoint 模式，与具体 EDA 无关：
 
 ```
-format validate → ERC → DRC → DFM → 网表比对 → 未连接检查 → 指标门槛 (成本≤限价/面积≤限值)
+写前  → lceda-pro format validate（校验不过不落盘）
+写入  → 临时目录生成 → 校验 → 原子替换（杜绝半写状态）
+写后  → 立即快检（网表比对 + ERC/DRC 轻量档）
+          ├ 通过 → 继续
+          └ 出现网络短路/命名冲突/新增 DRC 错误 → 自动回滚至最近 checkpoint 并报告原因
+回滚  → hwagent restore projects/x --to <checkpoint>（用户也可手动触发）
+```
+
+原则：**失败必须可见**——回滚在报告中留痕（改了什么、为何回滚），不留"看起来成功"的假象。
+
+### 5.5 闭环复验（Verify Loop）
+
+```
+format validate → 接口规则检查(interface-check) → ERC → DRC → DFM
+→ 网表比对 → 未连接检查 → 指标门槛 (成本≤限价/面积≤限值)
      │ 全过 → PASS
      ├ 有失败 → 错误分类 → 确定性修复策略（间距违规→重布；未连通→重走线；
      │         超成本→按知识库替代规则换料）→ 复验，≤3 轮
-     └ 3 轮仍失败 → 如实报告失败项+根因（不粉饰）
+     └ 3 轮仍失败 → 如实报告失败项+根因+已回滚状态（不粉饰）
 ```
 
-HTML 报告含评审包要素：验证结果矩阵、锁定约束保留清单、变更 diff、未验证项、假设清单、评审历史。
+补充原则（采纳 ProtoFlow "边写边查"）：**不做"最后一把梭"**——每写完一个功能簇先跑轻量检查（网表连续性/命名冲突），全板写完后才跑完整 ERC/DRC/DFM。
 
-### 5.4 布局布线器（确定性）
+HTML 报告含评审包要素：验证结果矩阵、锁定约束保留清单、变更 diff、**假设清单**、**未验证项**、**规则证据等级统计**（多少条结论 datasheet-backed / inferred / proposed）、评审历史。
 
-- **布局**: 接口器件锚定板边、按功能簇分组、去耦电容贴近 IC、规则来自知识库
+### 5.6 布局布线器（确定性）
+
+- **布局**: 接口器件锚定板边、按功能簇分组、去耦电容贴近 IC、热/电气规则来自知识库
 - **布线**: 网格 A\* 迷宫布线（双层：顶层信号+底层信号，电源/地覆铜），障碍图含焊盘/过孔/禁区，设计规则（线宽/间距/孔径）取自 stackup 知识，按关键度排序，rip-up-retry 兜底
-- **编辑器布线的定位**: 仅作人工兜底——自研布线器 3 轮仍未连通时，工程交付用户在编辑器内布线，报告中如实列出未连通网络；该路径不进自动化链路（阶段 1）
+- **调研印证**: 学习型/agent 布线全面落后规则型路由器（PCBWorld 论文；JLCPCB 公开实测最终也自写网格布线器）——本阶段坚持规则型，自研布线器 3 轮仍未连通时，工程交付用户在编辑器内布线，报告中如实列出未连通网络；该路径不进自动化链路（阶段 1）
 
-### 5.5 可信设计知识库
+### 5.7 可信设计知识库
 
 ```
 hardware-knowledge/
 ├── standards/      # 设计规范、命名、图框、评审归档标准
 ├── components/     # 选型规则、参考设计、生命周期/采购风险
 ├── libraries/      # 受控符号、封装、引脚映射、库校验记录
-├── interfaces/     # USB/UART/I2C/… 接口设计指南（低速先行，高速模板预留）
+├── interfaces/     # 接口设计指南 + interface-check 规则模板（USB/UART/I2C/…）
 ├── stackups/       # 板材、层叠、铜厚、阻抗、厂家能力
 ├── constraints/    # 拓扑/间距/阻抗/过孔/区域规则模板（机器可执行）
-├── verification/   # ERC/DRC/DFM/bring-up 检查表
+├── verification/   # ERC/DRC/DFM/bring-up 检查表、EMC 一阶预判检查表
 ├── cases/          # 脱敏案例：问题单、改版原因、实测结论
+├── sft/            # 训练样本素材（需求/输出/修正/结果 四元组，proposed）
 └── references/     # RAG 学习池（proposed 状态素材）
 ```
 
-规则 Schema 统一元数据：`applies_to`（接口/芯片/层叠）、`source`（原厂 design guide / datasheet / 实测报告；绝不收"听说能跑"）、`verification_status`（verified / tested / proposed）、`scope`。**规则即数据**，Agent 执行时只引用有出处的规则。
+**规则 Schema** 统一元数据：`applies_to`（接口/芯片/层叠）、`source`（原厂 design guide / datasheet / 实测报告；绝不收"听说能跑"）、`evidence`（`datasheet-backed` / `application-note-backed` / `inferred` / `proposed`）、`verification_status`（verified / tested / proposed）、`scope`。**规则即数据**，Agent 执行时只引用有出处的规则。
 
-### 5.6 RAG 学习子系统
+**阶段 1 必备规则集（目标 25 条起；按调研优先级，评审闭环向 20~50 条高频接线规则演进）**，覆盖调研 SheetsData `interface-check` 概念：
+
+| 组 | 规则示例 | 案例相关性 |
+|----|---------|-----------|
+| 电平兼容 | Vih/Vol 交叉检查；3.3V 与 5V 器件共总线的电平转换/串联电阻 | CH340N 与 USB 5V |
+| 上拉/下拉 | I2C 上拉阻值范围与上升时间；按键/复位上拉 | 案例②按键 |
+| 去耦 | 每个 IC 电源脚就近 100nF；容值/距离检查 | 555/CH340N |
+| 定时/外围 | 555 定时网络 t=1.1·R·C 计算；LED 限流电阻 E24 一档 | 案例①② |
+| 总线终端 | UART TX/RX 交叉连接检查 | CH340N |
+| 电源树 | 压降与电流预算；逐脚电流合计 vs 电源能力 | 全部 |
+| 保护 | 防反接/ESD/保险丝（按接口模板） | 后续 |
+| EMC 一阶 | 地平面完整性、I/O 滤波、板边辐射（一阶预判，非场求解） | 后续 |
+
+### 5.8 RAG 学习子系统
 
 - **命令**: `hwagent learn <url|文件>...`、`hwagent search "<查询>"`、`hwagent learn status`
 - **抽取链**: 网页（HTML→文本）；本地 PDF（中英文文本层：`pdftotext` 优先、pypdf 兜底；扫描件提示需 OCR，不静默丢弃）；MD/TXT 直读
 - **索引**: BM25/TF-IDF（零外部依赖、可复现），中文分词 jieba，英文按词切分；可选 embedding（OpenAI 兼容 API，配置了才启用）
-- **可信分级**: 网络来源内容永远以 `proposed` 入库，仅可被检索引用；工程师评审或附原厂出处后升级 `verified`——"来源不明不入生产库"由机制强制
+- **可信分级**: 网络来源内容永远以 `proposed` 入库，仅可被检索引用；工程师评审或附原厂出处后升级 `verified`，并标注证据等级——"来源不明不入生产库"由机制强制
+- **数据表示原则**（调研 PCB-QA 结论：文件表示方式显著影响模型理解效果）：面向模型的数据一律结构化（YAML/JSON/eprj3 原子），不喂整页自由文本
 
-### 5.7 评审反馈闭环
+### 5.9 评审反馈闭环
 
 ```
 hwagent review projects/blink1 --verdict partial --note "R3阻值选大了" --correction-type spec_gap
@@ -180,7 +270,7 @@ hwagent review projects/blink1 --verdict partial --note "R3阻值选大了" --co
 | reasoning（推理习惯） | `cases/` + `sft/` 样本目录 | 记录四元组（需求/输出/修正/结果） |
 | calculation（计算错误） | 工具脚本修复记录 | 附复现输入 |
 
-### 5.8 分阶段能力验证
+### 5.10 分阶段能力验证
 
 | 阶段 | 范围 | 状态 | 晋级门槛 |
 |------|------|------|---------|
@@ -189,7 +279,12 @@ hwagent review projects/blink1 --verdict partial --note "R3阻值选大了" --co
 | 3 高速 | DDR/PCIe/SerDes；等长/拓扑/PDN/跨分割 | Schema 预留 | 分组时序预算引擎 + 场求解器接入 |
 | 4 仿真对齐 | Agent 预判 vs SI 仿真对比 | verify 层留 `sim_align` 插槽 | 风险判断一致率指标定义 |
 
-**诚实边界声明**（写入 README）：本次交付实现阶段 1 全链路；阶段 2~4 交付 Schema、模板与门槛定义，不是可用功能。
+**诚实边界声明**（写入 README）：
+
+- 本次交付实现阶段 1 全链路；阶段 2~4 交付 Schema、模板与门槛定义，不是可用功能
+- 照片/PDF 原理图识别（A 层重活）不在阶段 1；阶段 1 只处理"构想文本 + datasheet PDF（RAG）"
+- SI/PI/EMC 当前只做一阶规则预判（调研：同类工具一阶估算精度约 5~10%，不是场求解器），不承诺"能过 FCC"类结论
+- 不使用外部做题类基准（如 Razavi-Bench）分数宣传；评估口径见第 9 节
 
 ---
 
@@ -205,7 +300,9 @@ hwagent review projects/blink1 --verdict partial --note "R3阻值选大了" --co
 | `doc api` / `doc format` | 运行时查询 API 与格式规范（不依赖记忆） |
 | `--mcp stdio\|http` | MCP 服务器模式，对接 AI 编码助手生态 |
 
-EDA 适配器分层：`hwagent/eda/base.py` 定义 `EduAdapter` 接口，`lceda.py` 为嘉立创实现；KiCad 等开源后端可后续接入做交叉验证。
+EDA 适配器分层：`hwagent/eda/base.py` 定义 `EduAdapter` 接口，`lceda.py` 为嘉立创实现；KiCad 等开源后端可后续接入做交叉验证（调研中 KiCad MCP 系工具仅作**模式参考**，不嵌入本产品）。
+
+**借鉴的姊妹实现**：easyeda-pro-mcp（npm）验证了"编辑器内置极小扩展只执行 JS + 全部工具逻辑在服务端 + 批量原子提交自动回滚"的可行模式——本项目用 lceda-pro CLI 的 invoke 实现同类能力，并采纳其**原子回滚安全模式**（5.4）与"改 bug 不用重装插件"的架构思路（工具逻辑在 Python 侧，编辑器侧只执行片段）。
 
 **环境要点**：`lceda-pro` 在本环境需以 `env -u ELECTRON_RUN_AS_NODE` 调用——hwagent spawn 时自动清理该变量，用户无感。会话管理：`doctor` 探活、失败重试、用完 `session close`。
 
@@ -219,20 +316,23 @@ HardwareAgent/
 ├── goal.md
 ├── pyproject.toml         # pip install -e . (deps: pyyaml/jsonschema/rich/jinja2/httpx/pypdf/jieba)
 ├── hwagent/               # 主包
-│   ├── cli.py             # new / revise / verify / export / status / learn / search / review / eval
+│   ├── cli.py             # new / revise / verify / export / status / restore / learn / search / review / eval / board
 │   ├── planner/           # llm.py (DeepSeek, OpenAI 兼容) + rules_fallback.py + schema.py
-│   ├── knowledge/         # 知识库加载/检索/出处校验 + rag/ (learn/index/search)
+│   ├── board.py           # 板级语义模型（board.yaml 读写与校验）
+│   ├── knowledge/         # 知识库加载/检索/出处与证据校验 + interface_check.py + rag/ (learn/index/search)
 │   ├── ledger.py          # 约束台账
 │   ├── parts.py           # 选型 + parts_cache
 │   ├── netlist.py         # 网表构建
 │   ├── schgen/            # 原理图生成（符号布局+连线）
 │   ├── pcbgen/            # placer.py + router.py + board.py
 │   ├── eprj3/             # 日志格式读写 + atoms + 校验
+│   ├── safety.py          # checkpoint / 原子提交 / 自动回滚
 │   ├── eda/               # base.py (适配器接口) + lceda.py + session.py
+│   ├── tools/calc.py      # 常驻计算器：功率预算/分压/555定时/去耦建议（借鉴 oh-my-embedded 形态）
 │   ├── verify/            # 闭环复验循环 + 指标
 │   ├── feedback/          # 评审日志 + 反馈分流
 │   └── report/            # HTML 报告
-├── hardware-knowledge/    # 知识库（9 目录，见 5.5）
+├── hardware-knowledge/    # 知识库（10 目录，见 5.7）
 ├── examples/              # 3 测试案例（构想输入 + 期望结果说明）
 │   ├── case1_blinker/
 │   ├── case2_blinker_rev/
@@ -248,12 +348,14 @@ HardwareAgent/
 
 ```
 hwagent new      "构想" -o projects/x     # 从零生成
-hwagent revise   projects/x "追加需求"     # 增量改版
+hwagent revise   projects/x "追加需求"     # 增量改版（自动 checkpoint）
 hwagent verify   projects/x               # 仅闭环复验
 hwagent export   projects/x --all         # BOM/Gerber
-hwagent status   projects/x               # 台账/验证状态
-hwagent learn    <url|文件>...            # RAG 学习入库
-hwagent search   "查询词"                 # 知识检索
+hwagent status   projects/x               # 台账/board.yaml/验证状态
+hwagent board    projects/x               # 查看/编辑板级语义模型
+hwagent restore  projects/x --to <checkpoint>   # 回滚
+hwagent learn    <url|文件>...            # RAG 学习入库（中英文 PDF/网页/MD/TXT）
+hwagent search   "查询词"                 # 知识检索（带出处与证据等级）
 hwagent review   projects/x --verdict ok|partial|bad --note … --correction-type spec_gap|reasoning|calculation
 hwagent eval     eval/hidden_cases/       # 隐藏案例跑批
 ```
@@ -264,44 +366,97 @@ hwagent eval     eval/hidden_cases/       # 隐藏案例跑批
 
 ## 9. 测试案例与验收标准
 
+### 9.1 三个可运行测试案例
+
 | 案例 | 命令 | 预期结果 |
 |------|------|---------|
-| ① 从零生成 | `hwagent new "设计一个5V USB供电的555 LED呼吸灯，成本不超过10元，板子不大于30x20mm" -o projects/blink1` | 工程 5~6 器件；ERC/DRC/DFM 全过；Gerber 完整（含钻孔/坐标）；report.html PASS；嘉立创EDA专业版可打开编辑 |
-| ② 增量改版 | `hwagent revise projects/blink1 "LED换成RGB三色，并增加停止/启动按键"` | 新增器件（RGB LED + 3 电阻 + 按键 + 上拉）接入网络；555 主电路与锁定板框/位置零改动；报告中显示锁定约束保留清单；复验 PASS |
-| ③ 多IC电路 | `hwagent new "USB Type-C转串口模块，用CH340N，带电源指示灯和TX/RX指示灯" -o projects/u2s1` | 连接器+CH340N+指示灯电路全自动布通；ERC/DRC/DFM 全过；BOM 含 LCSC 料号与成本合计 |
+| ① 从零生成 | `hwagent new "设计一个5V USB供电的555 LED呼吸灯，成本不超过10元，板子不大于30x20mm" -o projects/blink1` | 工程 5~6 器件；board.yaml 生成（电源域/去耦/定时网络）；接口规则检查全过；ERC/DRC/DFM 全过；Gerber 完整（含钻孔/坐标）；report.html PASS；嘉立创EDA专业版可打开编辑 |
+| ② 增量改版 | `hwagent revise projects/blink1 "LED换成RGB三色，并增加停止/启动按键"` | 新增器件（RGB LED + 3 电阻 + 按键 + 上拉）接入网络；555 主电路与锁定板框/位置零改动；checkpoint 生成；报告中显示锁定约束保留清单；复验 PASS |
+| ③ 多IC电路 | `hwagent new "USB Type-C转串口模块，用CH340N，带电源指示灯和TX/RX指示灯" -o projects/u2s1` | 连接器+CH340N+指示灯电路全自动布通；UART 交叉/去耦/电平规则检查过；ERC/DRC/DFM 全过；BOM 含 LCSC 料号与成本合计 |
 
-测试分层：
+### 9.2 测试分层
 
-- **单元测试**（无需编辑器）：eprj3 读写器、planner 降级、台账、网表、布局/布线器（golden 文件）
+- **单元测试**（无需编辑器）：eprj3 读写器、planner 降级、board.yaml 校验、台账、网表、规则检查器（interface-check）、布局/布线器（golden 文件）、safety（原子提交/回滚）
 - **端到端测试**（需嘉立创EDA）：3 案例跑真实管线，编辑器 ERC/DRC/DFM 判定 PASS；无编辑器环境自动 skip 并明示
-- **验证真实性**：所有 PASS 判定以编辑器返回结果为准，工具自身不伪造
+- **验证真实性**：所有 PASS 判定以编辑器返回结果为准，工具自身不伪造；回滚与失败项如实进报告
+
+### 9.3 评估指标（采纳多尝试口径）
+
+| 指标 | 定义 | 阶段 1 目标 |
+|------|------|------------|
+| 一次通过率 | 首轮 verify PASS 的案例比例 | 3/3 |
+| 多次尝试成功率 | ≤3 轮内 PASS 的比例，**如实报告尝试次数**（不报"单次最好成绩"） | 3/3 |
+| 风险检出率 | 隐藏案例中知识库应检出项的实际检出比例 | eval 框架定义并演示 |
+| 错误建议率 | 人工评审判定的错误建议占比 | eval 框架定义并演示 |
+| 人工评审项 | 接线正确性 / 选型合理性 / BOM 可采购性 | 每案例记录评审日志 |
+
+评估纪律：不采用外部做题类基准的自报成绩作宣传（Razavi-Bench 已饱和；商业自报成绩未独立复现）；隐藏案例须脱敏且授权。
 
 ---
 
-## 10. README 要求
+## 10. 调研结论采纳记录
+
+来源：《硬件AI调研清单-20261209》（调研日期 2026-12-09，50+ 条目）。采纳原则：**模式与知识可借鉴，执行内核保持嘉立创EDA（比赛要求）**。
+
+| 调研结论/条目 | 采纳方式 | 位置 |
+|--------------|---------|------|
+| B 层板级语义模型生态空白（Zephyr DTS/PlatformIO 只服务固件；无 AI 侧通用 schema） | 自建 `board.yaml`，作为核心差异化 | 5.2 / F9 |
+| 原理图写入是文件级操作（KiCad IPC 覆盖 PCB 至 v11） | 确认文件直写优先路线 | 1.2 / 4.1 |
+| 学习型布线落后规则型路由器（PCBWorld；JLCPCB 实测最终自写网格布线器） | 自研网格 A\* 规则布线器为主 | 5.6 |
+| easyeda-pro-mcp 批量原子提交 + 自动回滚 | 采纳为写入安全模式 | 5.4 / F10 |
+| easyeda-pro-mcp 架构（编辑器侧极小扩展 + 服务端全部逻辑） | 采纳：Python 侧全部逻辑，invoke 只执行片段 | 6 |
+| ProtoFlow checkpoint 回滚 + 边写边查 | 采纳 | 5.3 / 5.4 / 5.5 |
+| kicad-happy `datasheet-backed` trust gate；11 skills（PDF 原理图/SPICE/44 条 EMC/手册抽取） | 采纳证据等级标签；其 EMC 规则清单作一阶检查表参考（MIT，可参考） | 5.7 / F4 |
+| SheetsData `interface-check`（电平/时序/上拉/电平转换）与 `check_design_fit` | 采纳为 interface-check 规则组 | 5.7 / F3 |
+| oh-my-embedded 5 个常驻计算器（功率/分压/阻抗/引脚映射/去耦） | 采纳为 `tools/calc.py`；引脚映射检查归入 board.yaml（阶段 2） | 7 / F9 |
+| SKiDL：LLM 输出结构化代码而非自然语言；可 diff/可 ERC/可回归 | 采纳结构化中间产物原则 | 1 原则① / 5.8 |
+| PCBWorld-Bench 多尝试成功率口径；99 块 D3-A 零样本回归思路 | 采纳评估口径；回归集扩展列为阶段 2 | 9.3 / F8 |
+| PCB-QA：PCB 文件表示方式显著影响 LLM 理解 | 采纳"面向模型结构化表示"原则 | 5.8 |
+| 一阶估算精度约 5~10%，非场求解器 | 写入诚实边界 | 5.10 |
+| Razavi-Bench 饱和（98.33%）；"会做题"≠"会设计" | 不做题类分数宣传 | 1.2 / 9.3 |
+| 20~50 条高频接线规则优先 | 阶段 1 目标 25 条起 | 5.7 |
+
+### 10.1 许可与依赖纪律
+
+| 类别 | 调研示例 | 本项目用法 |
+|------|---------|-----------|
+| 宽松（MIT/BSD/Apache） | kicad-happy（MIT）、JLC2KiCad_lib（MIT）、SKiDL（MIT）、本仓库依赖库（pyyaml/jsonschema/rich/jinja2/httpx/pypdf/jieba 均为宽松许可） | 可集成/可参考，保留声明 |
+| 传染（GPL/AGPL） | easyeda2kicad.py（AGPL）、SPICEBridge（GPL-3.0）、PCBWorld 布线引擎（GPL-3.0）、kicad-mcp-pro（AGPL） | **不嵌入本产品**；仅作研究参考 |
+| 闭源商业 | Konnect-EDA、Altium MCP、SheetsData 服务、Inductive/Flux/ProtoFlow | 只作形态参考，不依赖 |
+| 无许可证 | Seeed kicad-mcp-server、nexar-mcp 等 | 默认不用；商用前必须澄清 |
+| 知识内容（版权） | datasheet / 原厂 design guide | 知识库只存"自写规则 + 出处链接 + 必要摘录"，不整篇转载；入仓内容须为自写或授权 |
+| 嘉立创EDA CLI | 客户端 EULA | 以外部程序方式调用，不逆向不分发 |
+
+---
+
+## 11. README 要求
 
 - 首部含标题 `# 嘉立创EDA AI生态热身赛`
 - 四段式项目简述（场景痛点/核心功能/EDA 接入/交付验证）
 - 安装步骤：Python 3.10+、嘉立创EDA专业版 ≥4.1.70、`pip install -e .`、可选 LLM Key 配置
 - 每个案例：运行命令 + 预期结果（产物路径、验证结论、报告要点）
-- 架构图、知识库与 RAG 说明、约束台账示例、能力阶梯与诚实边界声明
+- 架构图、board.yaml 与知识库/RAG 说明、约束台账示例、能力阶梯与诚实边界声明、许可纪律
 - 比赛要求映射表（goal.md 各条 → 交付物位置）
 
 ---
 
-## 11. 风险与缓解
+## 12. 风险与缓解
 
 | 风险 | 缓解 |
 |------|------|
 | `.eprj3` 格式细节逆向偏差 | `doc format` 官方参考 + `format validate` 写前校验 + 编辑器打开实测，三层兜底 |
-| 布线器对复杂电路不收敛 | 案例电路选型保守（555/CH340N）；rip-up-retry；失败如实报告不粉饰 |
+| 布线器对复杂电路不收敛 | 案例电路选型保守（555/CH340N）；rip-up-retry；多尝试成功率如实报告；失败项不粉饰 |
 | LLM 不可用/无 Key | 确定性规则引擎降级，全链路测试不依赖网络 |
+| 模型能力依赖（复杂任务需强模型，小模型会退化） | 结构化规格约束 LLM 输出空间；关键判定全部由确定性检查器/编辑器完成，模型只提供候选 |
 | 编辑器会话不稳定 | `doctor` 探活、超时重试、会话清理；单测不依赖会话 |
 | 中英文 PDF 抽取质量 | pdftotext/pypdf 双路；抽取失败显式列出（报告"未入库文件"），不静默吞掉 |
+| 许可证污染 | 10.1 许可纪律表；GPL/AGPL 不嵌入；依赖全部为宽松许可 |
+| 版权内容风险 | 知识库只存规则+出处+必要摘录；隐藏案例须脱敏且授权 |
+| 评估过度宣传 | 只用自建评估指标；如实报告多尝试成功率；不用外部做题类基准 |
 
 ---
 
-## 12. 已确认决策记录
+## 13. 已确认决策记录
 
 | 决策点 | 结论 |
 |--------|------|
@@ -311,6 +466,10 @@ hwagent eval     eval/hidden_cases/       # 隐藏案例跑批
 | 测试案例 | 555 闪灯从零生成 / 同工程增量改版 / CH340N USB 转串口 |
 | 交付形态 | `hwagent` CLI + HTML 报告 |
 | 架构 | 混合模式（方案 C）：构造走文件、验证走编辑器 |
-| 知识层 | 可信知识库（8+1 目录、规则 Schema 带溯源）+ RAG（中英文 PDF/网页，proposed→verified 分级） |
+| 知识层 | 可信知识库（9+1 目录、规则 Schema 带溯源与证据等级）+ RAG（中英文 PDF/网页，proposed→verified 分级） |
+| 板级模型 | `board.yaml` 为阶段 1 核心资产（调研 B 层生态空白 = 差异化护城河） |
+| 写入安全 | checkpoint + 原子提交 + 自动回滚（采纳 easyeda-pro-mcp / ProtoFlow 模式） |
 | 反馈 | 评审日志四元组 + 三类修正分流 + 隐藏案例评估框架 |
 | 能力定位 | 四阶能力阶梯，本次交付阶段 1 全链路 + 高阶 Schema 预留 |
+| 调研采纳 | 文件级写入与规则布线器获实证支持；采纳 kicad-happy 证据标签、SheetsData interface-check、oh-my-embedded 计算器、SKiDL 结构化中间产物、PCBWorld 多尝试指标（第 10 节） |
+| 许可纪律 | MIT/BSD/Apache 可集成；GPL/AGPL 不嵌入；无许可默认不用；datasheet 只存规则+出处摘录（10.1） |

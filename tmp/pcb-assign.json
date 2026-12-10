@@ -1,0 +1,1 @@
+{"ok":true,"value":{"assigned":75,"errors":[],"perNet":{"CC1":2,"CC2":2,"GND":22,"+5V":5,"PROG":2,"BATT":5,"BAT_N":2,"DW_VCC":3,"DW_OD":2,"DW_OC":2,"SYS":7,"CONT":2,"CAP":5,"DIS":3,"Q1S":2,"LED_K":4,"D1A":2,"D2A":3},"nets":["GND","CC1","CC2","+5V","PROG","BATT","BAT_N","DW_VCC","DW_OD","DW_OC","SYS","CONT","CAP","DIS","Q1S","LED_K","D1A","D2A"]},"logs":[],"durationMs":4015}

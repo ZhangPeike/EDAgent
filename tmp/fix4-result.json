@@ -1,0 +1,1 @@
+{"ok":true,"value":{"errors":[],"steps":[{"rmWire":"e0486a0c7a2a59d7"},{"rmWire":"ee4cc82a942e536e"},{"rmWire":"ae20bf9cf6fb001c"},{"rmWire":"9025b5ed5c8a63ef"},{"rmFlag":true},{"rc5":true,"rd1":true},{"a5":true,"a1":true}],"ercCount":22,"ercRules":{"NETOBJECTONGRID":21,"CHECKFLOATPIN":1}},"logs":[],"durationMs":2842}

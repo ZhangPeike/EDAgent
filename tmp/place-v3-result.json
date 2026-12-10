@@ -1,0 +1,2 @@
+{"ok":false,"error":{"code":"EXECUTION_ERROR","message":"Error: SCH_DrcUtil: doctype(0) not support check sch drc","cause":{"name":"Error"}}}
+EXECUTION_ERROR: Error: SCH_DrcUtil: doctype(0) not support check sch drc

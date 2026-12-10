@@ -1,0 +1,1 @@
+{"ok":true,"value":{"calib":[{"n":"1","x":3.673940397442059e-15,"y":-20,"side":"bottom"},{"n":"2","x":-3.673940397442059e-15,"y":20,"side":"top"}],"del":{"ok":true,"value":{"primitiveId":"b29c1c5f307b60d6","removedWires":0}}},"logs":[],"durationMs":1489}

@@ -1,0 +1,2 @@
+{"ok":false,"error":{"code":"EXECUTION_ERROR","message":"del is not defined","cause":{"name":"ReferenceError"}}}
+EXECUTION_ERROR: del is not defined

@@ -1,0 +1,10 @@
+const schs1 = await eda.dmt_Schematic.getAllSchematicsInfo();
+const sch1 = schs1[0];
+const page1 = sch1.page[0];
+const tabId = await eda.dmt_EditorControl.openDocument(page1.uuid);
+const ready = tabId ? await eda.dmt_EditorControl.waitForDocumentReady(tabId, 60000) : false;
+const cons = await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 60000 }).catch(e=>({ok:false}));
+const violations = await eda.sch_Drc.check(true, false, true);
+const rules = {};
+for (const v of (violations||[])) rules[v.rule] = (rules[v.rule]||0)+1;
+return { ready, cons: cons.ok, count: (violations||[]).length, rules, samples: (violations||[]).slice(0,5).map(v=>({rule:v.rule, names:(v.primitives||[]).map(p=>p.name).join(",")})) };

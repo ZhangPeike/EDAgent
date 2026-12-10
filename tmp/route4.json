@@ -1,0 +1,1 @@
+{"ok":true,"value":{"success":true,"ok":0,"total":18,"failed":["GND","CC1","CC2","+5V","PROG","BATT","BAT_N","DW_VCC","DW_OD","DW_OC","SYS","CONT","CAP","DIS","Q1S","LED_K","D1A","D2A"],"ms":56036},"logs":[],"durationMs":11925}

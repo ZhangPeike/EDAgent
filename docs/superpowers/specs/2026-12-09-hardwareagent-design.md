@@ -1,7 +1,7 @@
 # HardwareAgent 设计文档
 
 - **日期**: 2026-12-09
-- **修订**: 2026-12-10 依据《硬件AI调研清单-20261209》优化（调研引用见第 11 节）；同日增补嵌入式软硬件协同（ESS）能力
+- **修订**: 2026-12-10 依据《硬件AI调研清单-20261209》优化（调研引用见第 11 节）；同日增补嵌入式软硬件协同（ESS）能力与系统测试场景 S1（PX4 飞控板）
 - **比赛**: 嘉立创EDA AI生态热身赛
 - **状态**: 已与需求方逐节确认
 - **关联**: [goal.md](../../../goal.md)
@@ -74,7 +74,7 @@
 | F12 | **BSP/驱动/固件生成** | 基于目标适配器（STM32 HAL/ESP-IDF/Zephyr 预留）确定性生成 BSP（时钟/引脚/DMA/IRQ 初始化、链接脚本、启动文件）、外设驱动与业务固件骨架；LLM 只产出结构化固件规格；自动编译 + 静态检查（clang-tidy/cppcheck + 可选 MISRA 子集）门禁（§6.3） |
 | F13 | **软硬件在环（HIL）闭环** | 仿真优先（Renode/QEMU/Wokwi，CI 可跑）+ 实板可选（SWD/OpenOCD/pyOCD + 串口）；自动化测试覆盖硬实时响应（中断延迟/任务抖动）、总线抗干扰（错误注入/恢复）、故障自恢复（看门狗/重启恢复）；同一测试套件跨目标复用（§6.4） |
 | F14 | **跨平台换型迁移** | 主控/外设换型 → 自动追踪受影响时钟树、DMA/中断分配与 RTOS 任务时序 → 外设等效映射 + HAL 抽象适配 → 同一测试套件回归；阶段 2 同厂跨系列，阶段 3 跨架构（§6.5） |
-| F15 | **行业应用样机模板** | 无人机飞控（PX4/ArduPilot 板级配置适配方向）、无人车自动驾驶（ROS2/TROS 节点骨架 + Nav2 集成）；硬件参考设计 + 板级配置/节点骨架 + 集成文档，算法栈集成现成（§6.6） |
+| F15 | **行业应用样机模板** | 无人机飞控（PX4/ArduPilot 板级配置适配方向）、无人车自动驾驶（ROS2/TROS 节点骨架 + Nav2 集成）；硬件参考设计 + 板级配置/节点骨架 + 集成文档，算法栈集成现成（§6.6）；飞控系统级验证场景 S1（i.MX RT1062 + 双 BMI-088 + PX4 板级适配）见 §6.7 |
 
 ---
 
@@ -242,7 +242,7 @@ HTML 报告含评审包要素：验证结果矩阵、锁定约束保留清单、
 ```
 hardware-knowledge/
 ├── standards/      # 设计规范、命名、图框、评审归档标准
-├── components/     # 选型规则、参考设计、生命周期/采购风险、mcu_equivalence/（换型等效表）
+├── components/     # 选型规则、参考设计、生命周期/采购风险、mcu_equivalence/（换型等效表）、px4_fmu/（PX4 参考约束与对照，见 6.7）
 ├── libraries/      # 受控符号、封装、引脚映射、库校验记录
 ├── interfaces/     # 接口设计指南 + interface-check 规则模板（USB/UART/I2C/…）
 ├── stackups/       # 板材、层叠、铜厚、阻抗、厂家能力
@@ -445,6 +445,7 @@ Target Abstraction（目标适配器）
   ├── stm32     # STM32 HAL/LL（CubeMX 兼容初始化代码形态）
   ├── esp32     # ESP-IDF（FreeRTOS）
   ├── zephyr    # devicetree overlay（阶段 2+；DTS 为板级描述参考格式，调研 3.10.1）
+  ├── nxp_imxrt # i.MX RT1062：NuttX/PX4 板级配置生成（board_config.h/px4board/rc.board_sensors）— 阶段 3，场景 S1（6.7）
   └── linux_rdk # RDK 类 SoC：设备树片段 + GPIO/字符设备（阶段 3，复用 RDK 文档通道）
         │
         ▼
@@ -549,7 +550,7 @@ power_on_sequence: []
 **范围阶梯**：
 
 - 阶段 2：同厂跨系列（STM32F1 → G4）与 ESP32（FreeRTOS）第二目标
-- 阶段 3：跨架构（ARM ↔ Xtensa ↔ RISC-V），Zephyr/linux_rdk 适配器
+- 阶段 3：跨架构（ARM ↔ Xtensa ↔ RISC-V），Zephyr/linux_rdk 适配器；nxp_imxrt（NuttX/PX4 板级配置）支撑系统场景 S1
 
 **原则**：语义差异（外设存在性、时钟能力、DMA 数量）必须显式报告，**不假装迁移成功**；不支持项列入"人工迁移清单"随报告交付。
 
@@ -560,16 +561,51 @@ power_on_sequence: []
 | **无人机飞控** `hwagent app new drone-fc` | 硬件参考设计（MCU+IMU+气压计+磁力计+PWM/DShot 输出+电源监控）+ 板级配置适配骨架（PX4/ArduPilot board config 方向：引脚/传感器总线/输出映射） | **不自研姿态控制/导航算法**；集成 PX4/ArduPilot；阶段 2 演示板级配置生成 |
 | **无人车自动驾驶** `hwagent app new ugv-av` | 感知接口板参考设计（相机/GMSL 或 USB/CAN/以太网/电源）+ ROS2/TROS 节点骨架（传感器驱动节点、底盘控制节点、Nav2 集成）+ 集成文档 | **不自研感知/规划算法**；集成 ROS2/TROS/Nav2（本环境已具备 RDK 文档通道与 ROS 工作区，阶段 2 演示节点骨架） |
 
-交付形态：模板 + 生成器 + 集成文档 + 仿真 demo；样机深度随 ESS 阶段推进，报告中明示"演示级，非量产产品"。
+交付形态：模板 + 生成器 + 集成文档 + 仿真 demo；样机深度随 ESS 阶段推进，报告中明示"演示级，非量产产品"。飞控方向的**系统级验证场景 S1**（i.MX RT1062 + 双 BMI-088 + PX4 板级适配）见 6.7。
 
-### 6.7 ESS 分阶段与诚实边界
+### 6.7 系统测试场景 S1：PX4 飞控板（i.MX RT1062 + 双 BMI-088）
+
+**目标**：端到端检验「硬件参考基线上的定制变体 + ESS 板级适配 + PX4 固件构建验证」全链路。这是本项目**最有分量的系统级场景**：飞控对传感器冗余、总线独立性与板级配置正确性要求极严，正好检验我们的约束检查与配置生成能力。
+
+**设计输入**：
+
+- **参考基线**：公开的 Pixhawk FMUv6X 参考设计（i.MX RT1062 @600MHz、外部 QSPI Flash/SDRAM、INA226 电源监控、8×PWM/DShot、CAN、双遥测 UART、RC 输入、SD/USB）——按发布许可仅存约束与对照数据，不整篇转载
+- **定制项**（相对参考的变体）：IMU 改为**双 BMI-088 冗余**（独立 SPI 总线与 CS、安装旋转差异、独立中断）、气压计/磁力计、连接器与电源树调整
+- **PX4 适配目标**：板级配置目录（`px4board` Kconfig、`board_config.h`、`rc.board_sensors`、传感器驱动使能清单）
+
+**硬件侧（走增量改版能力，非从零全自动）**：
+
+- 在参考工程上执行 `hwagent revise`：器件替换（IMU→双 BMI-088）、新增 SPI/CS 网络、调整 BOM 与板框约束——这正是"原工程精准增量改版"核心卖点的系统级展示
+- interface-check：SPI 模式/电平/去耦、**双 IMU 总线独立性**（禁止共用 CS/总线、中断引脚冲突检查）、RC/PWM/CAN/UART 接口规则
+- 交付关键子电路原理图、约束台账、BOM 成本与变更 diff；**不承诺整板高密度高速自动布线**（明示边界：参考基线 + 关键网络修订）
+
+**ESS/PX4 侧**：
+
+- `silicon.yaml`（RT1062）：600MHz PLL 时钟树、LPSPI×2（双 BMI-088）、LPI2C（baro/mag）、LPUART×2（遥测）、FlexPWM×8、eDMA 分配、QSPI 启动（无内部 Flash）、上电时序
+- 生成 PX4 板级配置：`default.px4board`、`board_config.h` 片段、`rc.board_sensors`（双 BMI-088 含旋转参数）、传感器驱动使能清单
+- 与 FMUv6X 参考板级文件做**结构化 diff**（引脚/Kconfig/启动条目），**未解释差异 = 0** 才算通过
+- 构建验证：PX4 工具链下板级配置解析与最小构建（完整 PX4 构建为重量级可选，报告标注）；静态检查 0 error 门禁
+
+**验证与验收**：
+
+| 项 | 判据 |
+|----|------|
+| 双 IMU 冗余拓扑 | 独立总线/CS/中断；旋转配置与安装标注一致；无总线冲突 |
+| 板级配置一致性 | 与 FMUv6X 参考结构化 diff 无未解释差异 |
+| 构建/静态检查 | 配置解析+最小构建通过；静态检查 0 error |
+| 仿真/HIL | 无实板：构建+配置单测+SITL 冒烟（通用栈）并标注；有实板：传感器检测、电机输出、看门狗复位测试 |
+| 报告 | 变更 diff、假设清单、未验证项、"非量产/非安全认证"声明 |
+
+**阶段**：E3（系统级）；依赖顺序 E1（生成链）→ E2（仿真/迁移）→ S1。与主链路解耦，独立验收；PX4 软件 BSD-3-Clause、NuttX Apache-2.0，参考设计按其发布许可使用。
+
+### 6.8 ESS 分阶段与诚实边界
 
 | ESS 阶段 | 内容 | 状态 |
 |---------|------|------|
 | E1 | silicon.yaml + BSP/驱动/固件生成 + 真实编译 + 静态检查（MCU 最小系统案例） | 阶段 1 加分目标（与主链路解耦，可独立验收） |
 | E2 | 仿真测试闭环（实时性/抗干扰/自恢复）+ 同厂跨系列迁移 + ESP32 第二目标 + 行业模板骨架 | 阶段 2 |
-| E3 | 跨架构迁移（Zephyr/RISC-V）+ 实板 HIL 矩阵 + RK/linux 适配 | 阶段 3 |
-| E4 | 行业样机深入（飞控板级适配 / UGV 节点集成） | 阶段 3+ |
+| E3 | 跨架构迁移（Zephyr/RISC-V）+ nxp_imxrt(PX4) 适配 + **系统场景 S1（PX4 飞控板，6.7）** + 部分实板 HIL | 阶段 3 |
+| E4 | 实板 HIL 矩阵 + 行业样机深入（UGV 节点集成 / 飞控实板联调） | 阶段 3+ |
 
 **诚实边界**（写入 README）：
 
@@ -624,7 +660,7 @@ HardwareAgent/
 │   ├── eda/               # base.py (适配器接口) + lceda.py + session.py
 │   ├── ess/               # [ESS] 嵌入式软硬件协同
 │   │   ├── silicon.py     # silicon.yaml 模型（引脚/时钟/DMA/IRQ/RTOS）
-│   │   ├── targets/       # 目标适配器：stm32 / esp32 / zephyr / linux_rdk
+│   │   ├── targets/       # 目标适配器：stm32 / esp32 / zephyr / nxp_imxrt / linux_rdk
 │   │   ├── bspgen.py      # 时钟/引脚/DMA/IRQ 初始化 + 链接脚本 + 启动文件
 │   │   ├── drvgen.py      # 外设驱动生成（模板 + 手册参数）
 │   │   ├── fwgen.py       # 固件骨架（任务/状态机/协议）
@@ -691,12 +727,14 @@ hwagent app new  drone-fc|ugv-av -o projects/y    # 行业应用模板
 | ④ MCU 最小系统+固件（ESS） | `hwagent new "STM32F103C8T6 最小系统板：LED、按键、UART 日志" -o projects/mcu1 && hwagent fw init projects/mcu1 --mcu STM32F103C8T6 && hwagent fw build projects/mcu1 && hwagent fw check projects/mcu1` | 原理图/PCB/BOM + silicon.yaml（72MHz 时钟树/PLL/GPIO 复用/UART1 DMA+IRQ）；BSP/驱动/固件骨架生成；arm-none-eabi-gcc 编译通过；clang-tidy/cppcheck 0 error；报告含引脚映射与时钟树对照表 |
 | ⑤ 换型迁移（ESS） | `hwagent fw migrate projects/mcu1 --to STM32G431CB` | 时钟树/DMA/中断差异清单；silicon.yaml 重算；驱动经 HAL 抽象适配；同一测试套件仿真回归通过；不支持项列入"人工迁移清单" |
 | ⑥ 行业样机（ESS，演示级） | `hwagent app new ugv-av -o projects/ugv1`（或 `drone-fc`） | 硬件参考设计 + 板级配置/节点骨架 + 集成文档；仿真 demo 跑通部分链路；报告明示"演示级，非产品" |
+| ⑦ 系统测试场景 S1：PX4 飞控板（E3） | 参考工程上 `hwagent revise` 定制（双 BMI-088 冗余）→ `hwagent fw init --mcu i.MX RT1062 --target px4` → `hwagent fw build/check` | 关键子电路+约束/BOM 变更 diff；silicon.yaml（600MHz/LPSPI×2/eDMA/QSPI）；PX4 板级配置与 FMUv6X 参考 diff 无未解释差异；构建/静态检查通过；双 IMU 总线独立性检查通过；报告含未验证项（详见 6.7） |
 
 ### 10.2 测试分层
 
 - **单元测试**（无需编辑器）：eprj3 读写器、planner 降级、board.yaml 校验、台账、网表、规则检查器（interface-check）、布局/布线器（golden 文件）、safety（原子提交/回滚）、SKiDL 网表导出（golden；未装 skidl 时 skip）、知识导入出处头校验、抽取器接口（text/office/ocr/asr 小样本 fixture；依赖未装时 skip）、图形理解（矢量 PDF 原理图/框图小样本 fixture，golden 图结构与校验结果；依赖未装时 skip）
 - **ESS 单元测试**：silicon.yaml 校验（时钟合法性/DMA 冲突/IRQ 冲突）、BSP/驱动生成 golden 文件、模板渲染快照
 - **ESS 集成测试**：编译 + 静态检查（需工具链，缺失时 skip 并明示）、仿真测试（Renode/QEMU，CI 可跑）
+- **系统场景 S1（E3）**：参考基线约束回归 + PX4 板级配置结构化 diff + 构建验证（参考工程/PX4 工具链缺失时 skip 并明示）
 - **端到端测试**（需嘉立创EDA）：案例①~③跑真实管线，编辑器 ERC/DRC/DFM 判定 PASS；无编辑器环境自动 skip 并明示
 - **验证真实性**：所有 PASS 判定以编辑器/工具链/仿真返回结果为准，工具自身不伪造；回滚、失败与"未验证"项如实进报告
 
@@ -707,6 +745,7 @@ hwagent app new  drone-fc|ugv-av -o projects/y    # 行业应用模板
 | 一次通过率 | 首轮 verify PASS 的案例比例 | 3/3（硬件）；ESS 独立验收 |
 | 多次尝试成功率 | ≤3 轮内 PASS 的比例，**如实报告尝试次数**（不报"单次最好成绩"） | 3/3（硬件） |
 | ESS 生成-构建成功率 | silicon.yaml→构建→静态检查全过比例 | 案例④ 1/1 |
+| PX4 板级配置一致性（S1） | 与 FMUv6X 参考的结构化 diff 未解释差异数 = 0 | E3 场景目标 |
 | 风险检出率 | 隐藏案例中知识库应检出项的实际检出比例 | eval 框架定义并演示 |
 | 错误建议率 | 人工评审判定的错误建议占比 | eval 框架定义并演示 |
 | 人工评审项 | 接线正确性 / 选型合理性 / BOM 可采购性 / 固件可读性 | 每案例记录评审日志 |
@@ -750,6 +789,7 @@ hwagent app new  drone-fc|ugv-av -o projects/y    # 行业应用模板
 | 闭源商业 | Konnect-EDA、Altium MCP、SheetsData 服务、Inductive/Flux/ProtoFlow | 只作形态参考，不依赖 |
 | 无许可证 | Seeed kicad-mcp-server、nexar-mcp 等 | 默认不用；商用前必须澄清 |
 | 知识内容（版权） | datasheet / 原厂 design guide | 知识库只存"自写规则 + 出处链接 + 必要摘录"，不整篇转载；入仓内容须为自写或授权 |
+| 公开参考设计 | PX4（BSD-3-Clause）、FMUv6X 原理图/文档（按其发布许可） | 仅存约束与对照数据，不整篇转载；生成产物保留出处声明 |
 | 嘉立创EDA CLI | 客户端 EULA | 以外部程序方式调用，不逆向不分发 |
 
 ### 11.2 1000+ 星 MCP/Skill 集成决策
@@ -800,6 +840,7 @@ hwagent app new  drone-fc|ugv-av -o projects/y    # 行业应用模板
 | 生成固件正确性/安全性 | 编译+静态检查 0 error 门禁；仿真/实板测试门禁；明确非量产级、无安全认证 |
 | 换型语义差异（DMA/时钟数量、外设存在性） | `mcu_equivalence` 等效表 + 显式"不支持清单/人工迁移清单"；失败不假装成功 |
 | 行业期望管理 | 模板=参考设计+板级配置/节点骨架+文档；算法栈集成现成；报告明示"演示级" |
+| PX4 构建重量级与工具链复杂（NuttX 工具链、构建耗时） | 配置解析+最小构建+结构化 diff 为主，完整构建可选并标注；工具链缺失 skip 明示；绝不伪造构建结果 |
 
 ---
 
@@ -827,3 +868,4 @@ hwagent app new  drone-fc|ugv-av -o projects/y    # 行业应用模板
 | ESS 目标序 | STM32(HAL) 首目标 → ESP-IDF(FreeRTOS) 第二目标 → Zephyr / linux_rdk(RDK) 预留；迁移先同厂跨系列、后跨架构 |
 | ESS 验证 | 仿真优先（Renode/QEMU/Wokwi，CI 可跑），实板 HIL 可选；实时性以测量为准；不承诺安全认证 |
 | 行业模板 | 飞控=PX4/ArduPilot 板级配置适配方向；UGV=ROS2/TROS+Nav2 节点骨架；不自研姿态控制/自驾算法；演示级交付 |
+| 系统场景 S1 | PX4 飞控板（i.MX RT1062 + 双 BMI-088）：参考基线增量改版 + nxp_imxrt 板级配置生成 + diff/构建验证；不承诺整板高速自动布线；E3 阶段（6.7） |

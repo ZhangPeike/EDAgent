@@ -1,0 +1,96 @@
+{
+  "name": "555呼吸灯板-锂电TypeC充电",
+  "owner_uuid": "0819f05c4eef4c71ace90d822a990e87",
+  "creator_uuid": "0819f05c4eef4c71ace90d822a990e87",
+  "created_at": "2026-12-10 14:50:12",
+  "updated_at": "2026-12-10 14:50:12",
+  "modifier_uuid": "0819f05c4eef4c71ace90d822a990e87",
+  "content": "555 breathing LED, 1S Li-Po 500mAh, Type-C 500mA charge (TP4056+DW01+FS8205A), dia45mm keychain",
+  "archive": false,
+  "cbb_project": 0,
+  "thumb": "",
+  "ticket": 1,
+  "g_ticket": 1,
+  "boards": [],
+  "block_symbol_attrs_groups": {},
+  "default_sheet": "7ed198efd5e4bfa5",
+  "branch_uuid": "",
+  "pcb_count": 0,
+  "format": "folder",
+  "profile": {
+    "boards": {
+      "b6e45f443d06dc0e": {
+        "uuid": "b6e45f443d06dc0e",
+        "title": "Board1",
+        "zIndex": 11
+      }
+    },
+    "schematics": {
+      "016bddf65adf635c": {
+        "uuid": "016bddf65adf635c",
+        "name": "Schematic1",
+        "board": "b6e45f443d06dc0e",
+        "source": "",
+        "version": "1796888040275",
+        "updateTime": 1796888040275
+      }
+    },
+    "sheets": {
+      "6e504c6decb5a5ee": {
+        "uuid": "6e504c6decb5a5ee",
+        "title": "P1",
+        "schematic_uuid": "016bddf65adf635c",
+        "zIndex": 1,
+        "source": "",
+        "version": "1796888040275",
+        "updateTime": 1796888040275
+      }
+    },
+    "pcbs": {
+      "35849ef65b2d7a31": {
+        "uuid": "35849ef65b2d7a31",
+        "title": "PCB2",
+        "board": "b6e45f443d06dc0e",
+        "parent_uuid": "",
+        "source": "",
+        "version": "1796910350520",
+        "updateTime": 1796910350520
+      }
+    },
+    "panels": {
+      "52222f1e185f1408": {
+        "uuid": "52222f1e185f1408",
+        "title": "Panel1",
+        "zIndex": null
+      }
+    },
+    "blockSymbols": {},
+    "owner": {
+      "uuid": "0819f05c4eef4c71ace90d822a990e87"
+    },
+    "simSchematics": {},
+    "simulations": {}
+  },
+  "config": {
+    "defaultSheet": "7ed198efd5e4bfa5",
+    "settings": {
+      "UNIVERSAL": {
+        "dataType": "UNIVERSAL",
+        "data": {
+          "allowLibRename": true,
+          "defaultNetName": true,
+          "wireMultipleNet": true,
+          "netFlagCrossLayerConnection": true,
+          "netLabelCrossPageConnection": true,
+          "busGenerateNetClass": true,
+          "relevanceDisplayRow": "SINGLE",
+          "relevanceBelongSchPage": "NAME",
+          "relevanceLocation": "ZONE",
+          "multipartCrossLayer": true,
+          "nonElectronicAddIntoBom": false,
+          "nonElectronicUpdatePcb": false
+        }
+      }
+    }
+  }
+}

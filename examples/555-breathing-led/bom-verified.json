@@ -1,0 +1,30 @@
+{
+  "verified_at": "2026-12-10",
+  "method": "lceda-pro 4.1.126 CLI: LIB_Device.search (keyword) + LIB_Device.getByLcscIds (exact C-number)",
+  "notes": [
+    "所有 C 号均经在线接口逐条核验存在，未使用记忆值。",
+    "首轮凭记忆的 6 个 C 号验证为错误（C381337 不存在 / C14207 为自恢复保险丝 / C16064 为三极管 / C319500 为电阻 / C72043 已停产 / C965799 为 0603 而非 0805），已全部替换为搜索结果核验值。",
+    "API 返回 JLCPCB Part Class 全部为 Extended Part；库存数量字段未在 API 返回中提供，下单前请在立创商城页面复核库存。"
+  ],
+  "items": [
+    {"designators": ["U1"], "c": "C16581", "mpn": "TP4056-42-ESOP8", "name": "1A线性锂离子电池充电器", "footprint": "ESOP-8_L4.9-W3.9-P1.27-LS6.0-BL-EP", "qty": 1},
+    {"designators": ["U2"], "c": "C2927799", "mpn": "DW01A", "name": "锂电池保护电路", "footprint": "SOT-23-6_L2.9-W1.6-P0.95-LS2.8-BL", "qty": 1},
+    {"designators": ["U3"], "c": "C2830320", "mpn": "FS8205A", "name": "双N沟道MOSFET 20V/9A", "footprint": "SOT-23-6_L2.9-W1.6-P0.95-LS2.8-BR", "qty": 1},
+    {"designators": ["U4"], "c": "C7707", "mpn": "TLC555QDRG4", "name": "CMOS定时器 2-15V", "footprint": "SOIC-8_L4.9-W3.9-P1.27-LS6.0-BL", "qty": 1},
+    {"designators": ["Q1"], "c": "C20917", "mpn": "AO3400A", "name": "N沟道 MOSFET 30V", "footprint": "SOT-23-3_L2.9-W1.3-P1.90-LS2.4-BR", "qty": 1},
+    {"designators": ["J1"], "c": "C165948", "mpn": "TYPE-C-31-M-12", "name": "Type-C 母座 16P 卧贴", "footprint": "USB-C_SMD-TYPE-C-31-M-12_1", "qty": 1},
+    {"designators": ["SW1"], "c": "C5146653", "mpn": "SS-12D10G3", "name": "拨动开关 SPDT 直插", "footprint": "SW-TH_SS-12D10G3", "qty": 1},
+    {"designators": ["D1"], "c": "C2295", "mpn": "KT-0805R", "name": "0805 红色高亮LED", "footprint": "LED0805-R-RD", "qty": 1},
+    {"designators": ["D2"], "c": "C10500", "mpn": "F5红光食人鱼", "name": "5mm 红光食人鱼 LED（超亮广角）", "footprint": "LED-TH_F5", "qty": 1},
+    {"designators": ["TP1", "TP2"], "c": "C5277090", "mpn": "RH-5014", "name": "测试点/焊盘 TH 3.2mm", "footprint": "TESTPOINT-TH_BD3.2", "qty": 2},
+    {"designators": ["R1", "R2"], "c": "C269748", "mpn": "RMC08055.1K1%N", "name": "5.1kΩ ±1% 125mW", "footprint": "R0805", "qty": 2},
+    {"designators": ["R3"], "c": "C325860", "mpn": "RMC08052.4K5%N", "name": "2.4kΩ ±5% 125mW", "footprint": "R0805", "qty": 1},
+    {"designators": ["R4"], "c": "C4046643", "mpn": "RC0805FR-13100RL", "name": "100Ω ±1% 125mW", "footprint": "R0805", "qty": 1},
+    {"designators": ["R5"], "c": "C17407", "mpn": "0805W8F1003T5E", "name": "100kΩ ±1%", "footprint": "R0805", "qty": 1},
+    {"designators": ["R6"], "c": "C229151", "mpn": "AC0805JR-071M5L", "name": "1.5MΩ ±5% 125mW", "footprint": "R0805", "qty": 1},
+    {"designators": ["R7"], "c": "C229241", "mpn": "AC0805JR-0768RL", "name": "68Ω ±5% 125mW", "footprint": "R0805", "qty": 1},
+    {"designators": ["R8", "R9"], "c": "C380887", "mpn": "SYLE0805JN150RP", "name": "150Ω ±5% 125mW", "footprint": "R0805", "qty": 2},
+    {"designators": ["C1", "C2", "C6"], "c": "C141772", "mpn": "CT41G-0805-2X1-50V-1uF-K", "name": "1µF ±10% 50V", "footprint": "C0805", "qty": 3},
+    {"designators": ["C3", "C4", "C5"], "c": "C161112", "mpn": "GCG21BR91H104KA03L", "name": "100nF ±10% 50V", "footprint": "C0805", "qty": 3}
+  ]
+}

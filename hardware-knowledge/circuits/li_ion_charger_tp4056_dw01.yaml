@@ -1,0 +1,43 @@
+# 1S 锂离子/聚合物：线性充电 + 低边保护（TP4056 + DW01A + FS8205A）
+# 本拓扑经 555 呼吸灯板案例端到端生成并验证（ERC/DRC/导出全通过）
+schema_version: 1
+circuit: single_cell_li_ion_linear_charger_with_protection
+category: power/battery_charging
+status: verified
+source:
+  doc: >-
+    TP4056 datasheet（拓微）、DW01A datasheet、FS8205A datasheet；
+    本项目案例 examples/555-breathing-led（原理图/网表/DRC 记录）
+  evidence: verified-by-build
+
+topology:
+  charge_path: "USB 5V → TP4056(VIN) → BAT 节点 → 电池正极节点"
+  protection: "DW01A + FS8205A 低边串接：BAT_N ↔ 系统 GND，过充/过放/过流保护"
+  notes:
+    - "保护在电池负极侧（低边），电池正极直连充电 IC 输出"
+    - "开关/负载应接在保护之后的 VBAT 与 P_GND 之间"
+
+params:
+  charge_current:
+    formula: "I_BAT = 1200 / R_PROG  (A, R in Ω)   [TP4056 datasheet]"
+    examples:
+      - {R_PROG: 2.4k, I_BAT: 0.5A}   # 500mAh 软包 0.5C，本案例取值
+      - {R_PROG: 1.2k, I_BAT: 1.0A}   # 要求电池容量 ≥1000mAh
+  battery_voltage: {float: 4.2, overcharge_protect: 4.25, overdischarge_protect: 2.4}
+  required_extras:
+    - "CE 拉高（接 VIN）"
+    - "TEMP 接 GND（无 NTC 时禁用测温；datasheet-backed 通行做法）"
+    - "CHRG/STDBY 开漏输出，不焊指示时悬空合法"
+    - "VIN 与 BAT 各 1µF 去耦；DW01 VCC 经 100Ω + 100nF"
+    - "Type-C 母座 CC1/CC2 各 5.1kΩ 下拉（C-to-C 线识别必需）"
+
+checks:
+  - "充电电流 ≤ 电池 1C；推荐 0.5C"
+  - "PROG 电阻接到 GND，TEMP 不得悬空"
+  - "保护 MOS 的 G 由 DW01 OD/OC 直驱，不外加下拉"
+  - "Type-C D±/SBU 悬空（仅充电设计）"
+
+validation:
+  case: examples/555-breathing-led
+  erc: "0 error（Type-C NC 脚为有意悬空）"
+  drc: "几何/间距 0 error"

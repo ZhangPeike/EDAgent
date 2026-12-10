@@ -14,3 +14,6 @@ build/
 # 工程产物（生成的工程目录与缓存）
 projects/
 eval/results/
+
+# 临时脚本与中间产物
+tmp/

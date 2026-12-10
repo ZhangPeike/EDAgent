@@ -1,0 +1,38 @@
+# ARM MCU 最小系统模板骨架（STM32 / ESP32 一族）—— 未经本项目案例验证
+schema_version: 1
+template: arm_min_system
+category: template/arm
+status: proposed
+source:
+  doc: "STM32/ESP32 参考手册与官方硬件设计指南惯例，待首个案例验证后升级"
+  evidence: proposed
+
+power:
+  rails:
+    - {name: VDD, note: "3.3V（STM32）/3.3V 主轨（ESP32），LDO 或 buck 按电流选"}
+    - {name: VDDA, note: "模拟轨，磁珠 + 独立去耦；ADC 精度敏感"}
+  decoupling: "每组电源脚 100nF 就近；VDD 轨 bulk ≥4.7µF；VDDA 额外 1µF+10nF"
+  checks:
+    - "启动电流峰值（ESP32 Wi-Fi 发射）纳入 LDO/buck 选型"
+    - "VDDA 与数字电源隔离（磁珠/独立 LDO）"
+
+boot_config:
+  stm32: "BOOT0 下拉串口下载 / 上拉从 Flash 启动；注意 BOOT0 上拉阻值"
+  esp32: "GPIO0/EN 复位与下载时序；串口自动下载电路（两个三极管）可选"
+  checks:
+    - "所有 BOOT/strap 脚有确定电平（不得悬空）"
+    - "复位电路 RC + 手动按键"
+
+clock:
+  - "外部晶振（HSE/主晶振）负载电容按晶体 CL 计算"
+  - "ESP32 等内置 RC 可用但其精度需评估"
+  - "晶振区禁布信号线、包地"
+
+debug:
+  - "SWD 4pin（VCC/SWDIO/SWCLK/GND）或 JTAG，留排针/测试点"
+  - "UART TX/RX 引出，便于日志"
+
+schematic_exit_criteria:
+  - "电源、BOOT、复位、时钟、下载口五要素齐全"
+  - "每颗去耦电容有明确网络归属"
+  - "关键 IO 复用表（board.yaml 语义模型）建立"

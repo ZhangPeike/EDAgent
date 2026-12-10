@@ -1,0 +1,60 @@
+# Ø45mm 555 呼吸灯钥匙扣板（锂电 + Type-C 充电）——板级设计记录
+schema_version: 1
+board: 555_breathing_led_keychain
+category: board/led_indicator
+status: verified
+source:
+  doc: docs/superpowers/specs/2026-12-10-555-breathing-led-design.md
+  evidence: verified-by-build
+  case_dir: examples/555-breathing-led
+
+summary:
+  function: "TLC555 自振三角波 + AO3400A 线性驱动红色 LED，约 2.15s 呼吸周期"
+  power: "1S LiPo 500mAh；TP4056 500mA 充电；DW01A+FS8205A 保护；拨动开关控制负载"
+  pcb: "Ø45mm 圆形 2 层 1.0mm；3mm 钥匙孔；双面 GND 铺铜"
+
+key_lessons:
+  - id: L1
+    lesson: "555 定时节点（CT/THR/TRIG）充电电流仅 µA 级，任何直流负载（三极管基极）都会导致振荡锁死；驱动管必须用 MOSFET 栅极（零直流电流）"
+    evidence: verified-by-build
+  - id: L2
+    lesson: "源极电阻（68Ω）负反馈使 LED 电流线性跟随三角波，3.0–4.2V 电池全程不饱和"
+    evidence: verified-by-build
+  - id: L3
+    lesson: "单颗 555 用 CV 引脚扫占空比做呼吸会正反馈锁死且亮度区间窄，不可取"
+    evidence: inferred
+
+bom_verified:
+  verified_at: "2026-12-10"
+  method: "lceda-pro 4.1.126: LIB_Device.search + LIB_Device.getByLcscIds"
+  items:
+    - {ref: U1, c: C16581, mpn: TP4056-42-ESOP8, fp: ESOP-8}
+    - {ref: U2, c: C2927799, mpn: DW01A, fp: SOT-23-6}
+    - {ref: U3, c: C2830320, mpn: FS8205A, fp: SOT-23-6}
+    - {ref: U4, c: C7707, mpn: TLC555QDRG4, fp: SOIC-8}
+    - {ref: Q1, c: C20917, mpn: AO3400A, fp: SOT-23-3}
+    - {ref: J1, c: C165948, mpn: TYPE-C-31-M-12, fp: USB-C 16P}
+    - {ref: SW1, c: C5146653, mpn: SS-12D10G3, fp: SW-TH}
+    - {ref: D1, c: C2295, mpn: KT-0805R, fp: 0805}
+    - {ref: D2, c: C10500, mpn: F5红光食人鱼, fp: LED-TH_F5}
+    - {ref: TP1/TP2, c: C5277090, mpn: RH-5014, fp: TESTPOINT-TH_BD3.2}
+    - {ref: R1/R2, c: C269748, mpn: 5.1kΩ±1%, fp: 0805}
+    - {ref: R3, c: C325860, mpn: 2.4kΩ±5%, fp: 0805}
+    - {ref: R4, c: C4046643, mpn: 100Ω±1%, fp: 0805}
+    - {ref: R5, c: C17407, mpn: 100kΩ±1%, fp: 0805}
+    - {ref: R6, c: C229151, mpn: 1.5MΩ±5%, fp: 0805}
+    - {ref: R7, c: C229241, mpn: 68Ω±5%, fp: 0805}
+    - {ref: R8/R9, c: C380887, mpn: 150Ω±5%, fp: 0805}
+    - {ref: C1/C2/C6, c: C141772, mpn: 1µF 50V, fp: 0805}
+    - {ref: C3/C4/C5, c: C161112, mpn: 100nF 50V, fp: 0805}
+
+design_params:
+  timer: {RA: 100k, RB: 1.5M, CT: 1µF, T_charge_s: 1.11, T_discharge_s: 1.04, period_s: 2.15}
+  led_drive: {fet: AO3400A, Rs: 68, R_LED_0805: 150, R_LED_5mm: 150, peak_mA: "5–8"}
+  charger: {R_PROG: 2.4k, I_charge_mA: 500}
+
+validation:
+  erc: "0 error（4 grid warn + 1 有意 NC）"
+  drc: "几何/间距 0 error；1 条 headless 网表比对提示（CLI 限制）"
+  ratsnest: 0
+  exports: ["gerber.zip", "bom.xlsx", "pick-and-place.xlsx", "board-step.zip", "sch.png", "pcb-2d.png"]

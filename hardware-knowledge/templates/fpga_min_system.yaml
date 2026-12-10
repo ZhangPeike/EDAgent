@@ -1,0 +1,38 @@
+# FPGA 最小系统模板骨架 —— 未经本项目案例验证
+schema_version: 1
+template: fpga_min_system
+category: template/fpga
+status: proposed
+source:
+  doc: "通用工程经验（Vivado/Quartus 参考设计惯例），待首个 FPGA 案例验证后升级"
+  evidence: proposed
+
+power_tree:
+  note: "按 FPGA 厂商电源手册逐轨设计；典型 3 轨：core / aux / IO，时序受控"
+  rails:
+    - {name: VCCINT, note: "核心电压，随工艺 0.85–1.0V，需大电流 buck"}
+    - {name: VCCAUX, note: "辅助 1.8V 类"}
+    - {name: VCCO, note: "Bank IO 电压，按外设电平域分组，不同 bank 可不同"}
+  sequencing: "上电顺序按厂商手册（常见 VCCINT→VCCAUX→VCCO），需 PG 级联或专用 PMIC"
+  decoupling: "每电源脚就近 0.1µF；每轨 bulk ≥10µF；高速 bank 增加 1µF 组"
+  checks:
+    - "电源上电顺序与厂商手册一致"
+    - "每 bank IO 电压与连接外设电平匹配"
+    - "内核电流预算留 ≥30% 余量"
+
+configuration:
+  modes:
+    - {name: JTAG, note: "调试必留 10pin/14pin 排针或 FPC"}
+    - {name: QSPI_flash, note: "启动配置 Flash，靠近 FPGA，走线等长可选"}
+  notes:
+    - "DONE/INIT/PROGRAM 状态脚留测试点"
+    - "配置时钟来源明确（外部晶振/时钟芯片）"
+
+clocking:
+  - "主参考时钟：有源晶振或时钟缓冲器，靠近时钟专用脚"
+  - "跨时钟域外设单独评估抖动与抖动预算"
+
+schematic_exit_criteria:
+  - "电源树每轨有出处（datasheet 页码）"
+  - "所有配置脚有明确上下拉"
+  - "JTAG 与复位电路完整"

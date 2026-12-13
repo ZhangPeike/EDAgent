@@ -17,3 +17,6 @@ eval/results/
 
 # 临时脚本与中间产物
 tmp/
+
+# Superpowers 过程台账（本地 scratch）
+.superpowers/

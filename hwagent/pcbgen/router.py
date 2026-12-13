@@ -93,6 +93,12 @@ class _Grid:
         # another net's keep-out (which would double-count clearance).
         self.copper = {1: [[set() for _ in range(self.ny)] for _ in range(self.nx)],
                        2: [[set() for _ in range(self.ny)] for _ in range(self.nx)]}
+        # Pad keep-outs are a set of *pad nets* per cell, independent of the
+        # routing ``owner`` map. A set (not first-writer-wins) is required so
+        # that overlapping keep-outs of different nets are all recorded: a wide
+        # track of the first net must still stay out of the second pad.
+        self.pad_block = {1: [[set() for _ in range(self.ny)] for _ in range(self.nx)],
+                          2: [[set() for _ in range(self.ny)] for _ in range(self.nx)]}
         self._mark_edge_keepout(edge_keepout)
 
     def _mark_edge_keepout(self, k):
@@ -110,6 +116,7 @@ class _Grid:
                 for iy in range(self.ny):
                     self.owner[layer][ix][iy] = set()
                     self.copper[layer][ix][iy] = set()
+                    self.pad_block[layer][ix][iy] = set()
         self._mark_edge_keepout(self.edge_keepout)
 
     def xy(self, ix, iy):
@@ -124,11 +131,13 @@ class _Grid:
     def free(self, ix, iy, layer, net):
         if not self.inb(ix, iy):
             return False
-        s = self.owner[layer][ix][iy]
-        # GND pads are copper obstacles: no routed signal net may enter them.
-        # Routing never uses net == "GND", so this is a hard block.
-        if "GND" in s and net != "GND":
+        # A pad keep-out is usable only for the pad's own net. Any other pad
+        # net covering the cell (including GND, which is never routed) blocks
+        # it. This is what stops a wide track from using the overlap of two
+        # different-net pad keep-outs.
+        if any(m != net for m in self.pad_block[layer][ix][iy]):
             return False
+        s = self.owner[layer][ix][iy]
         # Strict: a cell is usable only when it is empty or owned solely by
         # this net. Cells shared with any other net (or the edge) are blocked.
         return not s or s == {net}
@@ -153,18 +162,23 @@ class _Grid:
             self.copper[layer][ix][iy].add(net)
 
     def copper_clear(self, ix, iy, layer, net, halo):
-        """True when no other net's copper lies within the halo."""
+        """True when no other net's copper or pad keep-out lies in the halo."""
         for dx in range(-halo, halo + 1):
             for dy in range(-halo, halo + 1):
                 jx, jy = ix + dx, iy + dy
                 if not self.inb(jx, jy):
+                    return False
+                # A via/track halo may not reach into a foreign pad keep-out,
+                # even when the centreline itself is still outside it.
+                if any(m != net for m in self.pad_block[layer][jx][jy]):
                     return False
                 c = self.copper[layer][jx][jy]
                 if c and c != {net}:
                     return False
         return True
 
-    def mark_rect(self, x0, y0, x1, y1, net, layers=(1, 2)):
+    def mark_pad_rect(self, x0, y0, x1, y1, net, layers=(1, 2)):
+        """Record ``net``'s pad keep-out; never drops another net's entry."""
         # Cover every cell whose centre lies inside the rectangle.
         i0 = ceil((min(x0, x1) - self.x0) / self.step - 1e-9)
         i1 = floor((max(x0, x1) - self.x0) / self.step + 1e-9)
@@ -172,8 +186,10 @@ class _Grid:
         j1 = floor((max(y0, y1) - self.y0) / self.step + 1e-9)
         for ix in range(i0, i1 + 1):
             for iy in range(j0, j1 + 1):
+                if not self.inb(ix, iy):
+                    continue
                 for layer in layers:
-                    self.claim(ix, iy, layer, net)
+                    self.pad_block[layer][ix][iy].add(net)
 
 
 def _width(net: str) -> float:
@@ -294,9 +310,24 @@ def _route_one(grid, net, pads, clearance):
     first = pads[0]
     first_layer = _pad_layer(first)
     ix, iy = grid.idx(first.x, first.y)
-    tree: set[tuple[int, int, int]] = {(ix, iy, first_layer)}
-    grid.claim(ix, iy, first_layer, net)
-    grid.claim_copper(ix, iy, first_layer, net)
+    # Seed at the pad centre when it is usable; otherwise try its 8 neighbours
+    # and start at the first free one. Never seed on a foreign pad cell: a
+    # keep-out overlap must not let this net start inside another net's pad.
+    seed = None
+    if grid.free(ix, iy, first_layer, net):
+        seed = (ix, iy, first_layer)
+    else:
+        for dx, dy in ((1, 0), (1, 1), (0, 1), (-1, 1),
+                       (-1, 0), (-1, -1), (0, -1), (1, -1)):
+            nx, ny = ix + dx, iy + dy
+            if grid.free(nx, ny, first_layer, net):
+                seed = (nx, ny, first_layer)
+                break
+    if seed is None:
+        return None
+    tree: set[tuple[int, int, int]] = {seed}
+    grid.claim(seed[0], seed[1], seed[2], net)
+    grid.claim_copper(seed[0], seed[1], seed[2], net)
     for pad in pads[1:]:
         layer = _pad_layer(pad)
         gx, gy = grid.idx(pad.x, pad.y)
@@ -324,11 +355,10 @@ def _route_one(grid, net, pads, clearance):
 
 
 def _mark_pads(grid, pads, clearance):
-    # GND pads are copper and must block tracks. Mark them first: ``claim`` only
-    # fills empty cells, so a later signal pad's halo must never swallow a GND
-    # cell that a signal track could then be routed through.
-    ordered = sorted(pads, key=lambda p: (0 if p.net == "GND" else 1))
-    for p in ordered:
+    # Pad keep-outs live in their own per-cell set of pad nets, so overlapping
+    # keep-outs of different nets are all preserved. GND is included: it is a
+    # copper obstacle even though GND itself is never routed.
+    for p in pads:
         if not p.net:
             continue
         # Expand for the widest routing net, not this pad's own net width: any
@@ -336,7 +366,7 @@ def _mark_pads(grid, pads, clearance):
         hx = p.w / 2.0 + clearance + MAX_ROUTE_HALF
         hy = p.h / 2.0 + clearance + MAX_ROUTE_HALF
         layers = (p.layer,) if p.layer in (1, 2) else (1, 2)
-        grid.mark_rect(p.x - hx, p.y - hy, p.x + hx, p.y + hy, p.net, layers)
+        grid.mark_pad_rect(p.x - hx, p.y - hy, p.x + hx, p.y + hy, p.net, layers)
 
 
 def route(board_doc: dict, pads: list[PadInfo], netlist: dict,

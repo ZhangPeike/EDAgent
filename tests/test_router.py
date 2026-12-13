@@ -213,6 +213,62 @@ def _assert_connectivity(res, pads, routed_nets, step=10):
         assert len(roots) <= 1, f"net {net} copper is not a single component"
 
 
+def _cell(x, y, w=1200, h=800, step=10):
+    """Grid cell index for a mil coordinate on the default test board."""
+    return (int(round((x + w / 2.0) / step)),
+            int(round((y + h / 2.0) / step)))
+
+
+def _grid_cells(res, w=1200, h=800, step=10):
+    """Map net -> set of ``(layer, ix, iy)`` cells touched by its copper.
+
+    Tracks are axis-aligned grid segments; vias span both layers.
+    """
+    per: dict[str, set] = {}
+    for t in res.tracks:
+        sx, sy = _cell(t.x1, t.y1, w, h, step)
+        ex, ey = _cell(t.x2, t.y2, w, h, step)
+        cells = per.setdefault(t.net, set())
+        if sx == ex:
+            for iy in range(min(sy, ey), max(sy, ey) + 1):
+                cells.add((t.layer, sx, iy))
+        else:
+            for ix in range(min(sx, ex), max(sx, ex) + 1):
+                cells.add((t.layer, ix, sy))
+    for v in res.vias:
+        ix, iy = _cell(v.x, v.y, w, h, step)
+        cells = per.setdefault(v.net, set())
+        cells.add((1, ix, iy))
+        cells.add((2, ix, iy))
+    return per
+
+
+def _assert_no_shared_cells(res, w=1200, h=800):
+    cells = _grid_cells(res, w, h)
+    nets = sorted(cells)
+    for i in range(len(nets)):
+        for j in range(i + 1, len(nets)):
+            shared = cells[nets[i]] & cells[nets[j]]
+            assert not shared, f"nets {nets[i]}/{nets[j]} share cells {shared}"
+
+
+def _assert_items_clear_of_pad(res, net_a, pad_b, clearance):
+    """Every copper item of ``net_a`` is ``clearance + half-width`` from pad."""
+    rect = _pad_rect(pad_b)
+    for t in res.tracks:
+        if t.net != net_a:
+            continue
+        d = _seg_rect_dist((t.x1, t.y1), (t.x2, t.y2), rect)
+        assert d >= clearance + t.width / 2 - 1e-6, (
+            f"{net_a} track only {d:.2f} from {pad_b.net} pad")
+    for v in res.vias:
+        if v.net != net_a:
+            continue
+        d = _seg_rect_dist((v.x, v.y), (v.x, v.y), rect)
+        assert d >= clearance + v.diameter / 2 - 1e-6, (
+            f"{net_a} via only {d:.2f} from {pad_b.net} pad")
+
+
 # --- tests --------------------------------------------------------------
 
 
@@ -305,6 +361,59 @@ def test_mixed_layer_pair_uses_via():
     assert any(hypot(v.x - u2.x, v.y - u2.y) <= 10 + 1e-6 for v in res.vias)
     _assert_clearance(res, 6.0, pads)
     _assert_connectivity(res, pads, {"N1"})
+
+
+def test_adjacent_pads_do_not_short():
+    # Two 20x20 pads 50 mil apart: their +32 mil keep-outs overlap. A wide
+    # (32 mil) +5V track must not be allowed to use that overlap and violate
+    # the B pad. Both nets are requested; either may end up unrouted, but no
+    # emitted copper may be inside the other pad's clearance.
+    from hwagent.pcbgen import router as _router
+
+    pads = [PadInfo("P5", "1", 0, 0, 20, 20, "+5V", 1),
+            PadInfo("P5", "2", 200, 0, 20, 20, "+5V", 1),
+            PadInfo("PB", "1", 50, 0, 20, 20, "B", 1),
+            PadInfo("PB", "2", 250, -150, 20, 20, "B", 1)]
+
+    # Direct grid check: the shared cell keeps *both* pad nets.
+    grid = _router._Grid(-300, -200, 300, 200, step=10,
+                         edge_keepout=_router._halo(32.0, 6.0, 10))
+    _router._mark_pads(grid, pads, 6.0)
+    ix, iy = grid.idx(30, 0)
+    assert grid.pad_block[1][ix][iy] == {"+5V", "B"}
+    # Neither net may route its centreline through the overlap...
+    assert not grid.free(ix, iy, 1, "+5V")
+    assert not grid.free(ix, iy, 1, "B")
+    # ...but each net's own keep-out stays usable for it.
+    ox, oy = grid.idx(-10, 0)
+    assert grid.free(ox, oy, 1, "+5V")
+
+    res = route(_board(600, 400), pads,
+                {"+5V": ["P5.1", "P5.2"], "B": ["PB.1", "PB.2"]})
+    b_pad = pads[2]
+    p5_pad = pads[0]
+    _assert_items_clear_of_pad(res, "+5V", b_pad, 6.0)
+    _assert_items_clear_of_pad(res, "B", p5_pad, 6.0)
+    _assert_clearance(res, 6.0, pads)
+    _assert_no_shared_cells(res, 600, 400)
+
+
+def test_first_pad_under_foreign_keepout_never_seeds_foreign_cell():
+    # A's first pad centre (30, 0) falls inside B's pad keep-out (B at 0,0).
+    # The router may start A from a neighbour cell or report A unrouted, but
+    # it must never claim copper on the foreign centre cell.
+    pads = [PadInfo("A", "1", 30, 0, 20, 20, "A", 1),
+            PadInfo("A", "2", 200, 0, 20, 20, "A", 1),
+            PadInfo("B", "1", 0, 0, 20, 20, "B", 1)]
+    res = route(_board(600, 400), pads, {"A": ["A.1", "A.2"], "B": ["B.1"]})
+
+    foreign_cell = (1, *_cell(30, 0, 600, 400))
+    a_cells = _grid_cells(res, 600, 400).get("A", set())
+    assert foreign_cell not in a_cells, "A started on B's keep-out cell"
+    if "A" not in res.unrouted:
+        # If it routed, it must have seeded at a neighbour and stayed legal.
+        assert res.tracks or res.vias
+        _assert_clearance(res, 6.0, pads)
 
 
 def _synthetic_pads(board, placements):

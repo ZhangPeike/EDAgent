@@ -44,6 +44,9 @@ def apply_files(project_root: str | Path, files: dict[str, str | bytes],
                 label: str = "apply", validator=None) -> Path:
     root = Path(project_root)
     ck = checkpoint(root, label)
+    # Targets absent before the transaction: restore() cannot bring these back,
+    # so any failure after this point must remove them to match the checkpoint.
+    new_targets = [root / rel for rel in files if not (root / rel).exists()]
     staging = root / f".staging-{uuid.uuid4().hex[:8]}"
     try:
         for rel, data in files.items():
@@ -62,6 +65,11 @@ def apply_files(project_root: str | Path, files: dict[str, str | bytes],
             src.replace(dst)
     except BaseException:
         restore(root, ck)
+        for path in new_targets:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass  # best effort
         raise
     finally:
         shutil.rmtree(staging, ignore_errors=True)
@@ -75,6 +83,13 @@ def restore(project_root: str | Path, checkpoint_path: str | Path) -> dict:
     if not manifest_path.exists():
         raise HwagentError(f"{ck} 缺少 manifest.json")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    root_resolved = root.resolve()
+    for rel in manifest["files"]:
+        rel_path = Path(rel)
+        if rel_path.is_absolute() or ".." in rel_path.parts:
+            raise HwagentError(f"manifest 存在非法路径: {rel}")
+        if not (root / rel_path).resolve().is_relative_to(root_resolved):
+            raise HwagentError(f"manifest 路径超出项目根目录: {rel}")
     for rel, expected in manifest["files"].items():
         p = ck / rel
         if not p.exists() or sha256_file(p) != expected:

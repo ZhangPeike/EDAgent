@@ -121,6 +121,14 @@ def _outline(out: dict) -> list:
                   key=lambda x: json.dumps(x, sort_keys=True))
 
 
+def _assert_probe_populated(probe: dict) -> None:
+    """A null/empty probe would make the before/after invariants vacuous."""
+    assert probe.get("copper") is not None, probe
+    assert probe.get("layerIds"), probe
+    assert probe.get("outline"), probe
+    assert probe.get("pads"), probe
+
+
 def _erc_detail(verify) -> dict:
     for check in verify.to_dict()["checks"]:
         if check["name"] != "eda_erc":
@@ -200,7 +208,10 @@ def test_case2_revise_eda(tmp_path):
     assert board["nets"]["RESET"] == ["U1.4", "R13.2", "SW2.1", "SW2.2"]
     # Locked constraints: the board outline must not move.
     assert board["board"]["outline"] == before_outline
-    # ... and neither must the PCB outline/layer stack.
+    # ... and neither must the PCB outline/layer stack. Guard that both probes
+    # actually returned data so the comparison cannot pass vacuously.
+    _assert_probe_populated(before_pcb)
+    _assert_probe_populated(after_pcb)
     assert after_pcb["copper"] == before_pcb["copper"]
     assert after_pcb["layerIds"] == before_pcb["layerIds"]
     assert _outline(after_pcb) == _outline(before_pcb)

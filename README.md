@@ -68,8 +68,12 @@ hwagent restore projects/blink1 --to projects/blink1/checkpoints/<快照目录>
   A4 图页 `P2`（与基础网格一致，全部在 0..1170 × 0..825 内，不再产生 `OBJECTOUTSIDESHEET`）；
   `design_map.json` 每条新映射都记录所在 `page`；
 - 新增 PCB 器件放在既有布局的空闲区，不会移动原器件；板框/层数保持锁定；
-- 增量网络交给编辑器自动布线，并重建 USB-C 本体与焊盘间隙禁布区（`eda.json` 的 `keepouts`
-  记录数量）；若板上有 USB 连接器却拿不到其焊盘，则**失败关闭**而不是以空禁布区继续布线；
+- 布线并不是“只补增量网络”：编辑器自动布线以 `existingPrimitiveMode=REMOVE` 运行，会**拆除整板
+  既有铜箔后整板重布**；板框、器件布局与焊盘网络保持不变，最终结果由 ERC/DRC/飞线与 pad-net
+  比对复验；
+- 重布前按焊盘表重建 USB-C 本体与焊盘间隙禁布区；`eda.json` 的 `keepouts` 记录编辑器**实际创建**
+  的禁布区数量（JS 返回 `createdKeepouts`）。若板上有 USB 连接器却拿不到其焊盘、焊盘不足 12 个
+  或实际未创建任何禁布区，则**失败关闭**，不以空/不完整禁布区继续布线；
 - 无新增/变更时不触发自动布线（不做无意义的拆线重布）；
 - 补丁任意一步失败都会标记 `eda_revision` 失败，不会伪报成功。
 
@@ -97,8 +101,9 @@ warning，会在 `verify.json` / `report.html` 中如实列出。
   (`eda_netlist_compare`) 独立核验，几何/间距错误仍会让 `eda_drc` 失败。
 - **DFM 仅私有构建可用**：headless CLI 无法取得可靠的 DFM 结论，保持 `unverified`，绝不伪报通过。
 - **3D 截图不可用**：3D 预览为 WebGL 渲染，headless 下不可用；STEP 可正常导出，PCB 2D PNG 可用。
-- **编辑器自动布线回退**：当确定性 A* 路由器留下未布通飞线时，使用编辑器自动布线；`eda.json`
-  记录 `used_editor_fallback` 与实际飞线（`ratlines`/`rats`），不隐藏。
+- **编辑器自动布线回退（整板重布）**：当确定性 A* 路由器留下未布通飞线时，使用编辑器自动布线；
+  它是整板重布（先拆除既有走线/过孔再全局布通），不是仅补布增量网络。板框、器件与焊盘网络保留，
+  但既有铜箔会被重画。`eda.json` 记录 `used_editor_fallback` 与实际飞线（`ratlines`/`rats`），不隐藏。
 - **价格为估算**：`price_source` 逐项标注；连接在线库刷新成功前，下单前必须复核。
 - `revise` 目前只支持 555 呼吸灯项目的 RGB + 按键增量；其它改版请求会明确拒绝。
 

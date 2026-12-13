@@ -426,6 +426,7 @@ for (let i = 0; i < 50 && moreRats; i++) {
   ratCursor = (page && page.nextCursor) || null;
 }
 return { jobId: job && job.jobId, state, error: jobError,
+         createdKeepouts: keepoutIndex,
          rats: allRats.map(r => r.net), errors: res.errors };
 """
 

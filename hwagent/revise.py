@@ -220,7 +220,7 @@ def revise(project: Project, prompt: str, cfg: Config, adapter=None,
                                       board, runtime, catalog=catalog)
                     used_fallback = bool(patch.get("used_editor_fallback"))
                     rats = patch.get("rats") or []
-                    keepout_count = len(patch.get("keepouts") or [])
+                    keepout_count = int(patch.get("keepouts_created") or 0)
                     # Re-run the offline + editor checks against the patched
                     # project: the editor verdicts are the source of truth.
                     result = verify_project(project, [cfg.rules_dir], catalog,

@@ -80,12 +80,95 @@ class FakePatchAdapter:
         if "startAutoRouting" in js:
             job = self._job(js)
             self.jobs.append({"kind": "autoroute", **job})
-            return {"state": "completed", "rats": [], "errors": []}
+            return {"state": "completed", "rats": [], "errors": [],
+                    "createdKeepouts": len(job.get("keepouts") or [])}
         if "getAllPinsByPrimitiveId" in js:
             # The 555 board carries a USB-C connector, so the full pad map
             # must include its pads or the fail-closed keepout rebuild rejects
             # the run. Two pads give the body rectangle a positive extent.
             return {"pads": _USB_PADS, "errors": []}
+        return {}
+
+
+class FakeReviseAdapter:
+    """Enough editor surface for a full ``revise()`` round-trip (no export)."""
+
+    available = True
+
+    def __init__(self, board: dict):
+        self.board = board
+        self.session = "s1"
+        self.jobs: list[str] = []
+
+    def open(self, path):
+        return self.session
+
+    def close(self, session):
+        pass
+
+    @staticmethod
+    def _job(js: str) -> dict:
+        return json.loads(js.split("const JOB = ", 1)[1].split(";\n", 1)[0])
+
+    def _pads(self) -> dict:
+        pads: dict[str, dict[str, str]] = {}
+        for net, members in (self.board.get("nets") or {}).items():
+            for member in members:
+                ref, sep, pin = str(member).partition(".")
+                if sep and pin:
+                    pads.setdefault(ref, {})[pin] = net
+        return pads
+
+    def invoke(self, session, js, timeout_ms=120_000):
+        if "lib_Device.getByLcscIds" in js:
+            ids = json.loads(js.split("const ids = ", 1)[1].split(";\n", 1)[0])
+            return {i: {"lcsc": i, "mpn": i, "library_uuid": "lib-" + i,
+                        "symbol_name": "sym-" + i, "symbol_uuid": "su-" + i,
+                        "footprint_name": "fp-" + i, "footprint_uuid": "fu-" + i,
+                        "device_uuid": "dev-" + i,
+                        "align_x": 0, "align_y": 0} for i in ids}
+        if "sch_SourcePrimitiveComponent.add" in js:
+            job = self._job(js)
+            self.jobs.append("schematic")
+            mapped = []
+            for c in job["changed"]:
+                mapped.append({"ref": c["ref"], "pin": c["pin"],
+                               "net": c["net"], "componentId": c["componentId"],
+                               "wireId": "w-changed", "labelId": "l-changed",
+                               "page": "P1"})
+            for p in job["add"]:
+                for pin, net in p["pins"].items():
+                    mapped.append({"ref": p["ref"], "pin": pin, "net": net,
+                                   "componentId": "c-" + p["ref"],
+                                   "wireId": "w-new", "labelId": "l-new",
+                                   "page": "P2"})
+            return {"removed": len(job["remove"]), "added": len(job["add"]),
+                    "errors": [], "map": mapped, "basePage": "P1",
+                    "addedPage": "P2"}
+        if "pcb_PrimitiveComponent.create" in js:
+            job = self._job(js)
+            self.jobs.append("pcb")
+            pads = []
+            for p in job["parts"]:
+                for pin, net in p["pins"].items():
+                    pads.append({"ref": p["ref"], "pin": pin,
+                                 "x": p["x"], "y": p["y"],
+                                 "shape": ["RECT", 40, 40], "net": net,
+                                 "layer": 1})
+            return {"added": len(job["parts"]), "pads": pads, "errors": []}
+        if "startAutoRouting" in js:
+            job = self._job(js)
+            self.jobs.append("autoroute")
+            return {"state": "completed", "rats": [], "errors": [],
+                    "createdKeepouts": len(job.get("keepouts") or [])}
+        if "sch_Drc.check" in js:
+            return {"erc_ok": True, "erc_errors": 0, "erc_rules": [],
+                    "erc_count": 0, "erc_warnings": 0, "drc_ok": True,
+                    "drc_count": 0, "drc_details": [], "drc_groups": {},
+                    "dfm_ok": None, "dfm_error": "private build only",
+                    "rats": [], "pads": self._pads(), "errors": []}
+        if "getAllPinsByPrimitiveId" in js:
+            return {"pads": list(_USB_PADS), "errors": []}
         return {}
 
 
@@ -163,6 +246,66 @@ def test_added_symbols_use_on_sheet_p2_grid(boards):
         assert SYM_MARGIN <= y <= A4_H - SYM_MARGIN
 
 
+def test_added_symbols_continue_after_existing_p2_index(boards):
+    """A second revision must not restart the P2 grid at index 0."""
+    before, after = boards
+    catalog = Catalog.load(CFG.parts_catalog)
+    runtime = _runtime_parts(after)
+    first = _place_added_symbols(before, after, runtime)
+
+    rgb_before = copy.deepcopy(before)
+    _add_rgb(rgb_before, catalog)
+    # 10 P2 stubs from the RGB revision seed the next placement index.
+    buttons = _place_added_symbols(rgb_before, after, runtime, start_index=10)
+
+    assert set(buttons) == {"SW2", "R13"}
+    assert not (set(buttons.values()) & set(first.values()))
+    for x, y in buttons.values():
+        assert SYM_MARGIN <= x <= A4_W - SYM_MARGIN
+        assert SYM_MARGIN <= y <= A4_H - SYM_MARGIN
+
+
+def test_added_symbols_fail_when_p2_has_no_slot(boards):
+    before, after = boards
+    # Six parts starting at index 13 overflow the 16-slot A4 grid.
+    with pytest.raises(EdaError, match="无空位|超出"):
+        _place_added_symbols(before, after, _runtime_parts(after),
+                             start_index=13)
+
+
+def test_second_revision_seeds_p2_after_existing_symbols(boards, tmp_path):
+    before, after = boards
+    catalog = Catalog.load(CFG.parts_catalog)
+    rgb = copy.deepcopy(before)
+    _add_rgb(rgb, catalog)
+    root = tmp_path / "proj"
+    root.mkdir()
+    (root / "design_map.json").write_text(
+        json.dumps(_design_map(before)), encoding="utf-8")
+
+    first = FakePatchAdapter()
+    patch_eda(first, root, FakeEda(), before, rgb, _runtime_parts(rgb),
+              catalog=catalog)
+    old_map = json.loads((root / "design_map.json").read_text("utf-8"))
+    p2 = [e for e in old_map if e.get("page") == "P2"]
+    assert p2
+    old_pos = {(e["x"], e["y"]) for e in p2 if "x" in e and "y" in e}
+    assert old_pos  # positions are recorded for future auditing
+
+    second = FakePatchAdapter()
+    patch_eda(second, root, FakeEda(), rgb, after, _runtime_parts(after),
+              catalog=catalog)
+    sch = {j["kind"]: j for j in second.jobs}["schematic"]
+    new_pos = {(p["x"], p["y"]) for p in sch["add"]}
+    assert new_pos
+    assert not (new_pos & old_pos)
+
+    final_map = json.loads((root / "design_map.json").read_text("utf-8"))
+    final_p2 = [e for e in final_map if e.get("page") == "P2"]
+    assert len(final_p2) > len(p2)
+    assert all("x" in e and "y" in e for e in final_p2)
+
+
 def _usb_board(extra_part: bool = False) -> dict:
     board = {
         "board": {"outline": {"shape": "rect",
@@ -182,11 +325,15 @@ def _usb_runtime() -> dict:
                        "device_uuid": "dev-R1"}}
 
 
+# A USB-C 16P connector reports 16 pads; the keepout builder refuses a
+# partial (<12) map because the body rectangle would not cover the shell.
 _USB_PADS = [
-    {"ref": "J1", "pin": "1", "x": 0, "y": 0,
-     "shape": ["RECT", 20, 40], "net": "GND", "layer": 1},
-    {"ref": "J1", "pin": "2", "x": 100, "y": 100,
-     "shape": ["RECT", 20, 40], "net": "+5V", "layer": 1},
+    {"ref": "J1", "pin": str(i + 1),
+     "x": (i % 8) * 40, "y": 0 if i < 8 else 100,
+     "shape": ["RECT", 20, 40],
+     "net": "GND" if i in (0, 7, 8, 15) else "+5V",
+     "layer": 1}
+    for i in range(16)
 ]
 
 
@@ -218,12 +365,16 @@ def test_usb_keepouts_fail_closed_without_pads():
 
 def test_usb_keepouts_cover_connector_body():
     board = _usb_board()
-    pads = [{"ref": "J1", "pin": str(i),
-             "x": 0 if i % 2 else 40, "y": 0 if i < 2 else 100,
-             "shape": ["RECT", 20, 40], "net": "GND"} for i in range(4)]
-    keepouts = _usb_keepouts(board, pads)
+    keepouts = _usb_keepouts(board, list(_USB_PADS))
     assert keepouts
     assert any(k.get("ref") == "J1" for k in keepouts)
+
+
+def test_usb_keepouts_fail_closed_on_partial_pad_map():
+    board = _usb_board()
+    partial = _USB_PADS[:4]
+    with pytest.raises(EdaError, match="焊盘不完整"):
+        _usb_keepouts(board, partial)
 
 
 def test_patch_fails_closed_when_usb_pads_missing(tmp_path):
@@ -242,6 +393,8 @@ def test_patch_recreates_usb_keepouts(tmp_path):
     assert out["keepouts"]
     kinds = {j["kind"]: j for j in adapter.jobs}
     assert kinds["autoroute"]["keepouts"] == out["keepouts"]
+    # eda.json must record what the editor created, not just what we requested.
+    assert out["keepouts_created"] == len(out["keepouts"])
 
 
 def test_patch_fails_closed_on_keepout_errors(tmp_path):
@@ -359,6 +512,52 @@ def test_revise_no_eprj3_stays_offline(tmp_path):
     eda = json.loads((tmp_path / "p1" / "eda.json").read_text("utf-8"))
     assert eda["used_eda"] is False
     assert eda["degraded"] == "no_eprj3"
+
+
+def test_revise_same_prompt_is_idempotent(tmp_path):
+    """Re-running the same revision must not duplicate parts or re-patch EDA."""
+    res = create("555 呼吸灯", tmp_path / "p1", CFG, use_eda=False)
+    folder = tmp_path / "p1" / "project.eprj3"
+    folder.mkdir()
+    (folder / "p1.eprj3").write_text("{}", encoding="utf-8")
+    # The live path needs the original project's primitive map to remove the
+    # changed U1.4 stub.
+    (tmp_path / "p1" / "design_map.json").write_text(
+        json.dumps(_design_map(res.project.read_doc("board"))), encoding="utf-8")
+
+    # The adapter's editor verdict must describe the fully revised board, which
+    # is also the board after the second (no-op) revision.
+    final = copy.deepcopy(res.project.read_doc("board"))
+    catalog = Catalog.load(CFG.parts_catalog)
+    _add_rgb(final, catalog)
+    _add_button(final, catalog)
+    adapter = FakeReviseAdapter(final)
+
+    prompt = "LED换成RGB三色，并增加停止/启动按键"
+    first = revise(res.project, prompt, CFG, adapter=adapter,
+                   export_artifacts=False)
+    assert first.verify.passed is True, first.verify.to_dict()
+    board_once = res.project.read_doc("board")
+    map_once = (tmp_path / "p1" / "design_map.json").read_text("utf-8")
+    jobs_once = list(adapter.jobs)
+    assert jobs_once == ["schematic", "pcb", "autoroute"]
+
+    second = revise(res.project, prompt, CFG, adapter=adapter,
+                    export_artifacts=False)
+    assert second.changes == []
+    assert second.verify.passed is True, second.verify.to_dict()
+    board_twice = res.project.read_doc("board")
+    assert board_twice["instances"] == board_once["instances"]
+    assert board_twice["nets"] == board_once["nets"]
+    # The second EDA patch is a no-op: no schematic/PCB/autoroute job ran and
+    # the design map is byte-identical.
+    assert adapter.jobs == jobs_once
+    assert (tmp_path / "p1" / "design_map.json").read_text("utf-8") == map_once
+    eda = json.loads((tmp_path / "p1" / "eda.json").read_text("utf-8"))
+    assert eda["used_eda"] is True
+    assert eda["used_editor_fallback"] is False
+    assert eda["keepouts"] == 0
+    assert eda["rats"] == []
 
 
 def test_revise_live_path_constructs_project_before_resolving(tmp_path):

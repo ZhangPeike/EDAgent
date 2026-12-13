@@ -4,8 +4,13 @@
 net label/flag.  The revision removes only the primitives of *changed* pins
 (here ``U1.4`` ``+5V`` -> ``RESET``) and adds the new parts/pins, so the rest of
 the existing schematic is untouched.  New PCB components are placed in free
-space beside the existing deterministic placements.  Incremental nets are
-routed by the editor, which is recorded as ``used_editor_fallback``.
+space beside the existing deterministic placements.
+
+Routing is *not* incremental-only: the editor autorouter runs with
+``existingPrimitiveMode: REMOVE``, so it rips up all existing copper and
+re-routes the whole board.  The board outline, component placements and
+pad-net assignments are preserved; the whole-board fallback is recorded as
+``used_editor_fallback``.
 """
 from __future__ import annotations
 
@@ -22,6 +27,9 @@ from .base import EdaError, mm_to_mil
 # Match ``schgen.layout`` (X0/DX/DY) so new symbols sit on the same grid rows.
 SYM_X0, SYM_DX, SYM_Y0, SYM_DY = 140, 250, 650, 180
 SYM_COLS = 4
+SYM_ROWS = 4
+# 4 columns x 4 rows on the A4 sheet; a 17th symbol would leave the sheet.
+SYM_SLOTS = SYM_COLS * SYM_ROWS
 # A4 landscape source coordinates (origin top-left, y grows downward).
 A4_W, A4_H = 1170, 825
 # Conservative half-extent so a symbol body never pokes past the sheet edge.
@@ -50,12 +58,17 @@ if ((JOB.add || []).length) {
     if (!pageUuid) throw new Error('createSchematicPage 失败');
     await eda.dmt_Project.waitForReady(projectId).catch(() => false);
     const reread = await eda.dmt_Schematic.getAllSchematicsInfo();
-    if (reread && reread.length) {
-      sch = reread[0];
-      pages = sch.page || [];
+    if (!reread || !reread.length || !((reread[0].page || []).length)) {
+      throw new Error('新增图页后重新读取原理图/图页为空');
     }
-    addedPage = pages.find(p => p && p.uuid === pageUuid)
-                || pages[pages.length - 1];
+    sch = reread[0];
+    pages = sch.page || [];
+    // Never fall back to an arbitrary page: renaming the base page to P2 would
+    // silently move the added symbols onto P1 and hide a failed page create.
+    addedPage = pages.find(p => p && p.uuid === pageUuid) || null;
+    if (!addedPage) {
+      throw new Error('新增图页后无法定位新图页（uuid=' + pageUuid + '）');
+    }
   }
   if (!addedPage || !addedPage.uuid) {
     throw new Error('无法定位新增原理图页 P2');
@@ -143,7 +156,7 @@ const dirOf = { left: [-1, 0], right: [1, 0], top: [0, 1], bottom: [0, -1] };
 
 // Mirror schgen/emit.py: snap the label/flag anchor onto the 10-unit grid and
 // jog the stub when the pin itself is 5 units off it.
-async function addStub(identity, pageName, ref, componentId, pin, net) {
+async function addStub(identity, pageName, ref, componentId, pin, net, anchor) {
   const g = await eda.sch_SourcePin.getGeometry(
     { ...identity, primitiveId: componentId });
   if (!g || !g.ok) { res.errors.push('pinGeo ' + ref + '.' + pin); return null; }
@@ -175,8 +188,11 @@ async function addStub(identity, pageName, ref, componentId, pin, net) {
                     + (w && w.error ? w.error.code : 'failed'));
     return null;
   }
+  // Record x/y for auditing: the added symbol anchor when known (new parts),
+  // otherwise the terminating label/flag anchor as a fallback.
   const entry = { ref, pin, net, componentId, page: pageName,
-                  wireId: (w.value || {}).primitiveId };
+                  wireId: (w.value || {}).primitiveId,
+                  x: anchor ? anchor[0] : ex, y: anchor ? anchor[1] : ey };
   let termOk = false;
   if (net === 'GND' && dy === -1) {
     const f = await eda.sch_SourcePrimitiveComponent.addNetFlag(
@@ -209,7 +225,8 @@ for (const c of (JOB.changed || [])) {
 for (const p of (JOB.add || [])) {
   if (!primIds[p.ref] || !addedIdentity) continue;
   for (const [pin, net] of Object.entries(p.pins || {})) {
-    await addStub(addedIdentity, addedPage.name, p.ref, primIds[p.ref], pin, net);
+    await addStub(addedIdentity, addedPage.name, p.ref, primIds[p.ref], pin,
+                  net, [p.x, p.y]);
   }
 }
 await eda.sch_SourceDocument.waitForPersistReady({ projectId }).catch(() => {});
@@ -436,24 +453,34 @@ def _place_added_pcb(board_before: dict, board_after: dict,
 
 
 def _place_added_symbols(board_before: dict, board_after: dict,
-                         runtime_parts) -> dict[str, tuple[float, float]]:
+                         runtime_parts, start_index: int = 0
+                         ) -> dict[str, tuple[float, float]]:
     """Place new symbols on the fresh page using the base grid from the top.
 
     Added parts go on the second schematic page (``P2``), which is its own A4
     sheet. The first row starts at ``SYM_Y0`` and grows downward; every anchor
     must stay inside the A4 bounds with a conservative symbol-body margin so
     ERC cannot report ``OBJECTOUTSIDESHEET``.
+
+    ``start_index`` seeds the global grid position with the symbols already on
+    ``P2`` (from previous revisions), so a later revision continues after them
+    instead of stacking on top of the first revision's parts.
     """
     before_instances = board_before.get("instances") or {}
     added = sorted(set(board_after.get("instances") or {}) - set(before_instances))
     out: dict[str, tuple[float, float]] = {}
     for i, ref in enumerate(added):
+        index = start_index + i
+        if index >= SYM_SLOTS:
+            raise EdaError(
+                f"{ref}: P2 图页已无空位放置新增符号（索引 {index} ≥ "
+                f"{SYM_SLOTS}）")
         inst = board_after["instances"][ref]
         rp = runtime_parts[inst["lcsc"]]
         ax = float(_runtime_align(rp, "align_x"))
         ay = float(_runtime_align(rp, "align_y"))
-        x = SYM_X0 + (i % SYM_COLS) * SYM_DX + ax
-        y = SYM_Y0 - (i // SYM_COLS) * SYM_DY + ay
+        x = SYM_X0 + (index % SYM_COLS) * SYM_DX + ax
+        y = SYM_Y0 - (index // SYM_COLS) * SYM_DY + ay
         if not (SYM_MARGIN <= x <= A4_W - SYM_MARGIN
                 and SYM_MARGIN <= y <= A4_H - SYM_MARGIN):
             raise EdaError(
@@ -503,8 +530,8 @@ def patch_eda(adapter, project_root: Path, eda, board_before: dict,
         return {"schematic": {"removed": 0, "added": 0, "errors": [], "map": [],
                               "basePage": None, "addedPage": None},
                 "pcb": {"added": 0, "changed": 0, "pads": [], "errors": []},
-                "autoroute": None, "keepouts": [], "rats": [],
-                "used_editor_fallback": False}
+                "autoroute": None, "keepouts": [], "keepouts_created": 0,
+                "rats": [], "used_editor_fallback": False}
 
     map_path = root / "design_map.json"
     old_map: list[dict] = []
@@ -531,8 +558,13 @@ def patch_eda(adapter, project_root: Path, eda, board_before: dict,
         changed_job.append({"ref": ref, "pin": pin, "net": net,
                             "componentId": entry["componentId"]})
 
+    # A previous revision may already have placed symbols on P2. Continue the
+    # deterministic grid after them instead of restarting at index 0 and
+    # stacking new parts on top of the existing ones.
+    p2_count = len([e for e in old_map
+                    if isinstance(e, dict) and e.get("page") == "P2"])
     sym_positions = _place_added_symbols(board_before, board_after,
-                                         runtime_parts)
+                                         runtime_parts, start_index=p2_count)
     add = []
     for ref in added:
         inst = after_instances[ref]
@@ -557,7 +589,16 @@ def patch_eda(adapter, project_root: Path, eda, board_before: dict,
     removed_keys = {(ref, pin) for ref, pin, _ in changed}
     new_map = [e for e in old_map
                if (str(e.get("ref")), str(e.get("pin"))) not in removed_keys]
-    new_map += [e for e in (out.get("map") or []) if isinstance(e, dict)]
+    for entry in (out.get("map") or []):
+        if not isinstance(entry, dict):
+            continue
+        ref = str(entry.get("ref"))
+        if ref in sym_positions:
+            # Record the symbol anchor so a later revision can audit where the
+            # first revision placed its parts on P2.
+            sx, sy = sym_positions[ref]
+            entry = {**entry, "x": float(sx), "y": float(sy)}
+        new_map.append(entry)
     atomic_write_text(map_path,
                       json.dumps(new_map, ensure_ascii=False, indent=2))
 
@@ -610,9 +651,17 @@ def patch_eda(adapter, project_root: Path, eda, board_before: dict,
         raise EdaError(f"编辑器自动布线失败: {rout['error']}")
     if rout.get("state") != "completed":
         raise EdaError(f"编辑器自动布线未完成: state={rout.get('state')}")
+    # Record only keepouts the editor actually created (the JS reports this),
+    # not merely the rectangles we asked for.
+    created = rout.get("createdKeepouts")
+    created = int(created) if isinstance(created, (int, float)) \
+        and not isinstance(created, bool) else 0
+    if keepouts and created <= 0:
+        raise EdaError("USB 禁布区未实际创建，拒绝在无保护的情况下自动布线")
     rats = rout.get("rats") or []
     return {"schematic": out, "pcb": pout, "autoroute": rout,
-            "keepouts": keepouts, "rats": rats, "used_editor_fallback": True}
+            "keepouts": keepouts, "keepouts_created": created,
+            "rats": rats, "used_editor_fallback": True}
 
 
 def _usb_keepouts(board_doc: dict, pads) -> list[dict]:
@@ -634,6 +683,18 @@ def _usb_keepouts(board_doc: dict, pads) -> list[dict]:
         raise EdaError(
             "USB 连接器焊盘数据缺失（allpads 为空或缺少 USB 焊盘），"
             "无法重建禁布区")
+    # A partial pad map would make the body rectangle smaller than the real
+    # connector, so the router could still run copper under the uncovered
+    # part. Fail closed on any USB ref that reports too few pads.
+    counts: dict[str, int] = {}
+    for pad in usb_pads:
+        ref = pad.get("ref")
+        counts[ref] = counts.get(ref, 0) + 1
+    short = {ref: n for ref, n in counts.items() if n < 12}
+    if short:
+        detail = ", ".join(f"{ref}={n}" for ref, n in sorted(short.items()))
+        raise EdaError(
+            f"USB 连接器焊盘不完整（{detail} < 12），无法安全重建本体禁布区")
     clean = []
     for pad in raw:
         geom = pad_geometry(pad.get("shape"))

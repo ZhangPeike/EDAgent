@@ -20,7 +20,7 @@ def _run(args, capsys, monkeypatch, tmp_path):
 def test_case1_555(tmp_path, capsys, monkeypatch):
     rc, out = _run(["new",
                     "设计一个5V USB供电的555 LED呼吸灯，成本不超过10元，板子不大于30x20mm",
-                    "-o", str(tmp_path / "blink1"), "--json", "--no-llm"],
+                    "-o", str(tmp_path / "blink1"), "--json", "--no-llm", "--offline"],
                    capsys, monkeypatch, tmp_path)
     assert rc == 0
     assert out["project"]["instances"] == 14
@@ -31,7 +31,7 @@ def test_case1_555(tmp_path, capsys, monkeypatch):
 
 
 def test_case2_revise(tmp_path, capsys, monkeypatch):
-    _run(["new", "555 呼吸灯", "-o", str(tmp_path / "blink1"), "--no-llm"],
+    _run(["new", "555 呼吸灯", "-o", str(tmp_path / "blink1"), "--no-llm", "--offline"],
          capsys, monkeypatch, tmp_path)
     rc, out = _run(["revise", str(tmp_path / "blink1"),
                     "LED换成RGB三色，并增加停止/启动按键", "--json"],
@@ -44,7 +44,7 @@ def test_case2_revise(tmp_path, capsys, monkeypatch):
 def test_case3_ch340n(tmp_path, capsys, monkeypatch):
     rc, out = _run(["new",
                     "USB Type-C转串口模块，用CH340N，带电源指示灯和TX/RX指示灯",
-                    "-o", str(tmp_path / "u2s1"), "--json", "--no-llm"],
+                    "-o", str(tmp_path / "u2s1"), "--json", "--no-llm", "--offline"],
                    capsys, monkeypatch, tmp_path)
     assert rc == 0
     assert out["project"]["instances"] == 13

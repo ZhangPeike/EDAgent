@@ -16,7 +16,7 @@ def test_parse_delta():
 
 def test_revise_adds_parts_and_keeps_locked_outline(tmp_path):
     res = create("5V USB 555 呼吸灯，板子 30x20mm，成本 10 元",
-                 tmp_path / "p1", CFG)
+                 tmp_path / "p1", CFG, use_eda=False)
     board_before = res.project.read_doc("board")
     out = revise(res.project, "LED换成RGB三色，并增加停止/启动按键", CFG)
     assert out.verify.passed is True
@@ -30,7 +30,7 @@ def test_revise_adds_parts_and_keeps_locked_outline(tmp_path):
 
 
 def test_revise_rejects_unsupported_delta(tmp_path):
-    res = create("555 呼吸灯", tmp_path / "p1", CFG)
+    res = create("555 呼吸灯", tmp_path / "p1", CFG, use_eda=False)
     import pytest
     from hwagent.errors import UnsupportedRequest
     with pytest.raises(UnsupportedRequest):
@@ -41,7 +41,7 @@ def test_revise_rejects_non_555_project(tmp_path):
     import pytest
     from hwagent.errors import UnsupportedRequest
     res = create("USB Type-C转串口模块，用CH340N，带电源指示灯和TX/RX指示灯",
-                 tmp_path / "u2s1", CFG)
+                 tmp_path / "u2s1", CFG, use_eda=False)
     with pytest.raises(UnsupportedRequest):
         revise(res.project, "LED换成RGB三色", CFG)
     with pytest.raises(UnsupportedRequest):

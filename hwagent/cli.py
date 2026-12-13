@@ -45,6 +45,10 @@ def build_parser() -> argparse.ArgumentParser:
     n.add_argument("--rules", action="append", default=None)
     n.add_argument("--catalog", default=None)
     n.add_argument("--no-llm", action="store_true")
+    n.add_argument("--offline", action="store_true",
+                   help="只运行离线确定性核心，不驱动嘉立创EDA")
+    n.add_argument("--no-export", action="store_true",
+                   help="不导出 Gerber/BOM/STEP 等制造文件")
 
     s = sub.add_parser("status", help="查看工程状态")
     s.add_argument("project")
@@ -171,7 +175,9 @@ def cmd_new(args) -> int:
         cfg = type(cfg)(base_url=None, api_key=None, model=cfg.model,
                         rules_dir=cfg.rules_dir,
                         parts_catalog=cfg.parts_catalog)
-    res = create(args.prompt, args.out, cfg)
+    res = create(args.prompt, args.out, cfg,
+                 use_eda=not args.offline,
+                 export_artifacts=not args.no_export)
     payload = res.summary()
 
     def human(p):
@@ -182,6 +188,17 @@ def cmd_new(args) -> int:
               f"完整: {p['verify']['complete']}  轮次: {p['verify']['rounds']}")
         for c in p["verify"]["checks"]:
             print(f"  {c['status']:10s} {c['name']}")
+        eda = p.get("eda") or {}
+        if eda.get("used_eda"):
+            print(f"EDA: {eda.get('uuid')}  走线 {eda.get('tracks')}  "
+                  f"过孔 {eda.get('vias')}  编辑器回退: "
+                  f"{eda.get('used_editor_fallback')}")
+        elif eda.get("degraded"):
+            print(f"EDA: 未使用（{eda['degraded']}）")
+        if eda.get("failure"):
+            print(f"EDA 构建失败: {eda['failure']}")
+        if eda.get("export_error"):
+            print(f"EDA 导出失败: {eda['export_error']}")
         print(f"报告: {p['report']}")
 
     _emit(payload, args.json, human)

@@ -1,8 +1,9 @@
-"""`hwagent new` orchestration (offline deterministic core)."""
+"""`hwagent new` orchestration: offline deterministic core + live EDA build."""
 from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 
 import yaml
@@ -19,7 +20,7 @@ from .planner.plan import plan
 from .project import Project
 from .report.html import render_report
 from .safety import apply_files
-from .verify.loop import VerifyResult, verify_project
+from .verify.loop import CheckResult, VerifyResult, verify_project
 
 
 @dataclass
@@ -28,20 +29,52 @@ class NewResult:
     verify: VerifyResult
     selection: Selection
     report_path: Path
+    eda: dict | None = None
 
     def summary(self) -> dict:
         return {"command": "new",
                 "project": self.project.status(),
                 "verify": self.verify.to_dict(),
-                "report": str(self.report_path)}
+                "report": str(self.report_path),
+                "eda": self.eda}
 
 
 def _name_from_path(out: Path) -> str:
     return out.name or "board"
 
 
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _live_parts_cache(runtime: dict, selection: Selection) -> dict:
+    """Live-resolved library data, enriched with catalog price/package fields."""
+    by_lcsc = {s.part["lcsc"]: s.part for s in selection.parts.values()}
+    parts: dict[str, dict] = {}
+    for lcsc, rp in runtime.items():
+        catalog_part = by_lcsc.get(lcsc, {})
+        parts[lcsc] = {
+            "mpn": rp.mpn,
+            "package": catalog_part.get("package"),
+            "price_cny": catalog_part.get("price_cny"),
+            "price_source": catalog_part.get("price_source"),
+            "source": catalog_part.get("source"),
+            "symbol_name": rp.symbol_name,
+            "footprint_name": rp.footprint_name,
+            "library_uuid": rp.library_uuid,
+            "symbol_uuid": rp.symbol_uuid,
+            "footprint_uuid": rp.footprint_uuid,
+            "device_uuid": rp.device_uuid,
+            "align_x": rp.align_x,
+            "align_y": rp.align_y,
+        }
+    return {"fetched_at": _utc_now(), "live_checked": True,
+            "note": "在线库解析（嘉立创EDA）", "parts": parts}
+
+
 def create(prompt: str, out_dir: str | Path, cfg: Config,
-           adapter=None) -> NewResult:
+           adapter=None, use_eda: bool = True,
+           export_artifacts: bool = True) -> NewResult:
     out = Path(out_dir)
     project = Project.create(out, _name_from_path(out), prompt)
     catalog = Catalog.load(cfg.parts_catalog)
@@ -91,9 +124,110 @@ def create(prompt: str, out_dir: str | Path, cfg: Config,
             loader.validate_doc(loader.load_file(staging / rel), kind)
 
     apply_files(project.root, files, "initial", validator=_validate)
-    result = verify_project(project, [cfg.rules_dir], catalog,
-                            selection=selection, adapter=adapter)
+
+    eda = None
+    eda_uuid = None
+    routed: dict = {}
+    export_files: list[str] = []
+    eda_error = None
+    export_error = None
+    degraded = None
+
+    if use_eda:
+        from .eda.lceda import LcedaAdapter
+        if adapter is None:
+            adapter = LcedaAdapter()
+        if getattr(adapter, "available", False):
+            try:
+                from .eda.parts import resolve_parts
+                from .eda.project import scaffold
+                from .pcbgen.placer import place
+                from .pcbgen.writer import route_and_emit, write_pcb
+                from .schgen.writer import write_schematic
+
+                eda = scaffold(adapter, project.root, project.name)
+                eda_uuid = eda.uuid
+                runtime = resolve_parts(
+                    adapter, eda.session,
+                    [s.part["lcsc"] for s in selection.parts.values()])
+                # Live resolution succeeded: refresh the cache immediately so
+                # debugging data survives a later PCB/route failure.
+                project.write_json("parts_cache.json",
+                                   _live_parts_cache(runtime, selection))
+                write_schematic(adapter, eda, built.board_doc, runtime)
+                placements = place(built.board_doc, catalog)
+                placed = write_pcb(adapter, eda, built.board_doc, placements,
+                                   runtime)
+                routed = route_and_emit(adapter, eda, built.board_doc,
+                                        placed["pads"], built.netlist_doc)
+            except Exception as e:  # noqa: BLE001 - report, never fake a pass
+                eda_error = str(e)
+                if eda is not None:
+                    try:
+                        eda.close(adapter)
+                    except Exception:  # noqa: BLE001 - close is best effort
+                        pass
+                eda = None
+        else:
+            degraded = "adapter_unavailable"
+    else:
+        degraded = "offline"
+
+    try:
+        result = verify_project(project, [cfg.rules_dir], catalog,
+                                selection=selection,
+                                adapter=adapter if eda is not None else None,
+                                eda_project=eda)
+    except Exception as e:  # noqa: BLE001 - live checks raised, degrade honestly
+        if eda is None:
+            raise
+        try:
+            eda.close(adapter)
+        except Exception:  # noqa: BLE001
+            pass
+        eda = None
+        eda_error = eda_error or f"EDA 检查失败: {e}"
+        # Fall back to the offline verdict; the eda_build failure below is
+        # what makes the run fail visibly.
+        result = verify_project(project, [cfg.rules_dir], catalog,
+                                selection=selection)
+
+    if eda_error is not None:
+        result.passed = False
+        result.complete = False
+        result.checks.append(CheckResult("eda_build", "fail", [eda_error]))
+        result.unverified.append("EDA 工程构建失败")
+    if export_artifacts and eda is not None:
+        try:
+            from .eda.export import export_all
+            exported = export_all(adapter, eda, project.root)
+            export_files = [s.get("name") for s in (exported.get("saved") or [])
+                            if isinstance(s, dict) and s.get("name")]
+        except Exception as e:  # noqa: BLE001 - visible export failure
+            export_error = str(e)
+            result.passed = False
+            result.checks.append(CheckResult("eda_export", "fail",
+                                             [export_error]))
+    if eda is not None:
+        eda.close(adapter)
+
     project.write_json("verify.json", result.to_dict())
+    eda_summary = {
+        "used_eda": eda is not None,
+        "uuid": eda_uuid,
+        "used_editor_fallback": (routed.get("used_editor_fallback")
+                                 if routed else None),
+        "own_tracks": routed.get("own_tracks") if routed else None,
+        "own_vias": routed.get("own_vias") if routed else None,
+        "tracks": routed.get("tracks") if routed else None,
+        "vias": routed.get("vias") if routed else None,
+        "unrouted": routed.get("unrouted", []) if routed else [],
+        "export_files": export_files,
+        "failure": eda_error,
+        "export_error": export_error,
+        "degraded": degraded,
+    }
+    project.write_json("eda.json", eda_summary)
 
     # Repairs may have rewritten board.yaml and swapped parts: report the
     # on-disk board and the final selection rather than pre-repair state.
@@ -112,4 +246,5 @@ def create(prompt: str, out_dir: str | Path, cfg: Config,
     report_path = project.path("report")
     atomic_write_text(report_path, report)
     return NewResult(project=project, verify=result,
-                     selection=final_selection, report_path=report_path)
+                     selection=final_selection, report_path=report_path,
+                     eda=eda_summary)

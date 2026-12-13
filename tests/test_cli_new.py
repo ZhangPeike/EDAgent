@@ -6,7 +6,7 @@ from hwagent import cli
 def test_new_json(tmp_path, capsys, monkeypatch):
     monkeypatch.setenv("HWAGENT_CONFIG", str(tmp_path / "none.yaml"))
     rc = cli.main(["new", "5V USB 555 呼吸灯，板子 30x20mm，成本 10 元",
-                   "-o", str(tmp_path / "p1"), "--json", "--no-llm"])
+                   "-o", str(tmp_path / "p1"), "--json", "--no-llm", "--offline"])
     out = json.loads(capsys.readouterr().out)
     assert rc == 0
     assert out["command"] == "new"
@@ -19,7 +19,7 @@ def test_new_json(tmp_path, capsys, monkeypatch):
 
 def test_status_and_board(tmp_path, capsys, monkeypatch):
     monkeypatch.setenv("HWAGENT_CONFIG", str(tmp_path / "none.yaml"))
-    cli.main(["new", "555 呼吸灯", "-o", str(tmp_path / "p1"), "--no-llm"])
+    cli.main(["new", "555 呼吸灯", "-o", str(tmp_path / "p1"), "--no-llm", "--offline"])
     capsys.readouterr()
     assert cli.main(["status", str(tmp_path / "p1"), "--json"]) == 0
     s = json.loads(capsys.readouterr().out)
@@ -39,7 +39,7 @@ def test_parts_json(tmp_path, capsys, monkeypatch):
 
 def test_restore_command(tmp_path, capsys, monkeypatch):
     monkeypatch.setenv("HWAGENT_CONFIG", str(tmp_path / "none.yaml"))
-    cli.main(["new", "555 呼吸灯", "-o", str(tmp_path / "p1"), "--no-llm"])
+    cli.main(["new", "555 呼吸灯", "-o", str(tmp_path / "p1"), "--no-llm", "--offline"])
     capsys.readouterr()
     from hwagent.safety import checkpoint
     ck = checkpoint(tmp_path / "p1", "manual")

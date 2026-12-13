@@ -60,7 +60,7 @@ def test_emit_circle_without_diameter_raises():
     (["RECT", 11.8, 51.2, 0], (11.8, 51.2)),
     (["ELLIPSE", 20, 30], (20.0, 30.0)),
     (["OVAL", 23.2, 70.9], (23.2, 70.9)),
-    (["NGON", 10, 12], (10.0, 12.0)),
+    (["NGON", 60, 6], (60.0, 60.0)),
 ])
 def test_pad_geometry_axis_shapes(shape, expected):
     assert pad_geometry(shape) == pytest.approx(expected)
@@ -80,6 +80,7 @@ def test_pad_geometry_polygon_bounding_box():
 
 @pytest.mark.parametrize("shape", [
     None, [], ["TRIANGLE", 1, 2], ["RECT", 1, None],
+    ["NGON", 0, 6], ["NGON", 60, 2], ["NGON", 60],
     ["POLYGON"], ["POLYGON", ["L"]], ["POLYGON", [0, 0, 10, 0, 10]],
     ["POLYGON", [0, 0, 0, 20]],
 ])

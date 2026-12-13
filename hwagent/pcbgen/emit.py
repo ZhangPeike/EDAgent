@@ -104,7 +104,7 @@ return res;
 """
 
 
-_PAD_AXIS_SHAPES = frozenset({"RECT", "ELLIPSE", "OVAL", "NGON"})
+_PAD_AXIS_SHAPES = frozenset({"RECT", "ELLIPSE", "OVAL"})
 
 
 def _as_number(value):
@@ -134,11 +134,13 @@ def _flatten_numbers(value, out: list[float]) -> None:
 def pad_geometry(shape) -> tuple[float, float] | None:
     """Return ``(w, h)`` in mil for a raw ``getState_Pad()`` value.
 
-    ``RECT``/``ELLIPSE``/``OVAL``/``NGON`` carry their size directly.
-    ``POLYGON`` points are flattened (flat ``[x1,y1,...]`` arrays, nested
-    pairs, or segment lists with non-numeric commands such as ``"L"``) and
-    their bounding box is the pad size. Returns ``None`` for anything
-    unrecognised or degenerate so callers can fail closed.
+    ``RECT``/``ELLIPSE``/``OVAL`` carry their size directly. ``NGON`` is
+    ``["NGON", diameter, numberOfSides]``, so its bbox is the diameter
+    square ``(d, d)``, not ``(diameter, sides)``. ``POLYGON`` points are
+    flattened (flat ``[x1,y1,...]`` arrays, nested pairs, or segment lists
+    with non-numeric commands such as ``"L"``) and their bounding box is
+    the pad size. Returns ``None`` for anything unrecognised or degenerate
+    so callers can fail closed.
     """
     if not isinstance(shape, (list, tuple)) or not shape:
         return None
@@ -153,6 +155,14 @@ def pad_geometry(shape) -> tuple[float, float] | None:
         if w is None or h is None or w <= 0 or h <= 0:
             return None
         return (w, h)
+    if kind == "NGON":
+        if len(shape) < 3:
+            return None
+        diameter = _as_number(shape[1])
+        sides = _as_number(shape[2])
+        if diameter is None or sides is None or diameter <= 0 or sides <= 2:
+            return None
+        return (diameter, diameter)
     if kind == "POLYGON":
         coords: list[float] = []
         _flatten_numbers(shape[1:], coords)

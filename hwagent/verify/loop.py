@@ -1,6 +1,8 @@
 """≤3-round verify loop. Never reports a pass for an unexecuted check."""
 from __future__ import annotations
 
+import copy
+import json
 from dataclasses import dataclass, field
 
 import yaml
@@ -60,6 +62,59 @@ def selection_from_board(board_doc: dict, catalog: Catalog) -> Selection:
         others = [catalog.get(k) for k in part.get("alternatives", [])]
         parts[ref] = SelectedPart(req, part, others)
     return Selection(parts, [])
+
+
+def _netlist_from_board(board_doc: dict) -> dict:
+    """Regenerate the netlist artifact from the board model (same shape as build)."""
+    instances = board_doc.get("instances") or {}
+    nets = board_doc.get("nets") or {}
+    pin_map: dict[str, dict[str, str]] = {}
+    for ref in instances:
+        pins: dict[str, str] = {}
+        for net, members in nets.items():
+            for member in members:
+                member_ref, _, pin = member.partition(".")
+                if member_ref == ref and pin:
+                    pins[pin] = net
+        pin_map[ref] = pins
+    return {
+        "refs": {r: {"lcsc": i.get("lcsc"), "mpn": i.get("mpn"),
+                     "package": i.get("package"), "value": i.get("value")}
+                 for r, i in instances.items()},
+        "nets": nets,
+        "pin_map": pin_map,
+        "nc_pins": board_doc.get("nc_pins") or [],
+    }
+
+
+def _persist_cost_repair(project: Project, board_doc: dict,
+                         new_sel: Selection, changes: list[dict]) -> None:
+    """Write a cost swap through to board.yaml + netlist.json atomically."""
+    board = copy.deepcopy(board_doc)
+    instances = board.get("instances") or {}
+    for change in changes:
+        ref = change["ref"]
+        inst = instances.get(ref)
+        sel = new_sel.parts.get(ref)
+        if not isinstance(inst, dict) or sel is None:
+            continue
+        part = sel.part
+        inst["lcsc"] = part["lcsc"]
+        inst["mpn"] = part["mpn"]
+        inst["package"] = part["package"]
+        inst["value"] = part.get("value") or part["mpn"]
+        if part.get("device_uuid"):
+            inst["device_uuid"] = part["device_uuid"]
+        else:
+            inst.pop("device_uuid", None)
+    files = {
+        "board.yaml": yaml.safe_dump(board, allow_unicode=True, sort_keys=False),
+        "netlist.json": json.dumps(_netlist_from_board(board),
+                                   ensure_ascii=False, indent=2),
+    }
+    apply_files(project.root, files, "verify-repair-cost",
+                validator=lambda staging: loader.validate_doc(
+                    loader.load_file(staging / "board.yaml"), "board-model"))
 
 
 def _metrics(board_doc: dict, selection: Selection) -> dict:
@@ -226,11 +281,15 @@ def verify_project(project: Project, rules_paths, catalog: Catalog,
                             "new_lcsc": new[r].part["lcsc"]}
                            for r in new
                            if r in old and old[r].part["lcsc"] != new[r].part["lcsc"]]
-                selection = new_sel
-                repairs.append({"kind": "swap_part", "round": round_no,
-                                "changes": changes,
-                                "new_cost": new_sel.total_cost_cny()})
-                continue
+                if changes:
+                    # Persist the swap so round 2 and later `verify` runs read the
+                    # same board the in-memory selection describes.
+                    _persist_cost_repair(project, board, new_sel, changes)
+                    selection = new_sel
+                    repairs.append({"kind": "swap_part", "round": round_no,
+                                    "changes": changes,
+                                    "new_cost": new_sel.total_cost_cny()})
+                    continue
         break
 
     return VerifyResult(False, False, round_no, last_checks, last_findings,

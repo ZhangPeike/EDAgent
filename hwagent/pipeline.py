@@ -9,6 +9,7 @@ import yaml
 
 from .circuits import build as build_circuit
 from .config import Config
+from .fsutil import atomic_write_text
 from .knowledge import loader
 from .ledger import build_ledger
 from .netlist import build as build_netlist
@@ -109,6 +110,6 @@ def create(prompt: str, out_dir: str | Path, cfg: Config,
                     "executable": len(loader.executable_rules(rules))},
     )
     report_path = project.path("report")
-    report_path.write_text(report, encoding="utf-8")
+    atomic_write_text(report_path, report)
     return NewResult(project=project, verify=result,
                      selection=final_selection, report_path=report_path)

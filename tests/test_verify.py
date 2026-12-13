@@ -138,6 +138,37 @@ def test_max_rounds_must_be_positive(tmp_path):
         verify_project(p, [str(RULES)], CAT, max_rounds=0)
 
 
+def test_cost_repair_persists_to_board(tmp_path, monkeypatch):
+    from hwagent.parts.selector import SelectedPart, Selection
+    from hwagent.verify import loop as loop_mod
+
+    p = _fresh_project(tmp_path)
+    ledger = p.read_doc("constraints")
+    for c in ledger["constraints"]:
+        if c.get("id") == "CONST-COST-001":
+            c["value"]["cny"] = 0.0001   # force a cost failure every round
+    p.write_doc("constraints", ledger)
+
+    original = loop_mod.selection_from_board(p.read_doc("board"), CAT)
+    swapped_parts = dict(original.parts)
+    old = original.parts["R4"]
+    swapped_parts["R4"] = SelectedPart(old.req, CAT.by_lcsc("C4046643"),
+                                       old.alternatives)
+    swapped = Selection(swapped_parts, original.warnings)
+
+    def fake_repair(selection, limit):
+        if selection.parts["R4"].part["lcsc"] == "C4046643":
+            return None
+        return swapped
+
+    monkeypatch.setattr(loop_mod, "repair_cost", fake_repair)
+    out = loop_mod.verify_project(p, [str(RULES)], CAT, selection=original)
+
+    assert out.repairs and any(r["kind"] == "swap_part" for r in out.repairs)
+    assert p.read_doc("board")["instances"]["R4"]["lcsc"] == "C4046643"
+    assert out.final_selection.parts["R4"].part["lcsc"] == "C4046643"
+
+
 def test_repair_cost_swaps_to_cheaper_alternative():
     from hwagent.circuits.base import PartReq
     from hwagent.parts.selector import SelectedPart, Selection

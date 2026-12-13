@@ -31,7 +31,7 @@ def render_report(title: str, verify: dict, board: dict, ledger: dict,
     finding_rows = "\n".join(
         f"<tr><td>{_e(f.get('rule_id'))}</td><td>{_e(f.get('severity'))}</td>"
         f"<td>{_e(f.get('scope'))}</td><td>{_e(f.get('explanation'))}</td>"
-        f"<td>{_e(f.get('evidence', {}).get('level'))}</td></tr>"
+        f"<td>{_e((f.get('evidence') or {}).get('level'))}</td></tr>"
         for f in findings) or "<tr><td colspan='5'>无</td></tr>"
     bom_rows = "\n".join(
         f"<tr><td>{_e(b['ref'])}</td><td>{_e(b['lcsc'])}</td><td>{_e(b['mpn'])}</td>"

@@ -10,6 +10,7 @@ from . import __version__
 from .board import load_board
 from .config import load_config
 from .errors import HwagentError, UsageError
+from .fsutil import atomic_write_text
 from .knowledge import loader, rag
 from .knowledge.defense import validate_proposal
 from .knowledge.interface_check import check_path
@@ -195,6 +196,7 @@ def cmd_verify(args) -> int:
     catalog_path = args.catalog or cfg.parts_catalog
     rules = args.rules or [cfg.rules_dir]
     catalog = Catalog.load(catalog_path)
+    loaded_rules = loader.load_rules(rules)
     result = verify_project(project, rules, catalog)
     project.write_json("verify.json", result.to_dict())
     board = project.read_doc("board")
@@ -203,8 +205,11 @@ def cmd_verify(args) -> int:
     html = render_report(title=f"{project.name} · hwagent",
                          verify=result.to_dict(), board=board, ledger=ledger,
                          bom=selection.bom(),
-                         assumptions=board.get("assumptions", []))
-    project.path("report").write_text(html, encoding="utf-8")
+                         assumptions=board.get("assumptions", []),
+                         rule_stats={
+                             "loaded": len(loaded_rules),
+                             "executable": len(loader.executable_rules(loaded_rules))})
+    atomic_write_text(project.path("report"), html)
     _emit(result.to_dict(), args.json,
           lambda p: print(json.dumps(p, ensure_ascii=False, indent=2)))
     return 0 if result.passed else 1

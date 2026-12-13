@@ -1,0 +1,43 @@
+from hwagent.ledger import build_ledger, check_locked, validate_ledger
+
+
+def _spec():
+    return {"spec": {"dimensions": {"max_mm": [30, 20], "layers": 2},
+                     "cost": {"cny_max": 10}}}
+
+
+def _board():
+    return {"instances": {"U1": {"lcsc": "C7707", "kind": "ic"},
+                          "J1": {"lcsc": "C165948", "kind": "connector"}},
+            "nets": {"+5V": ["J1.A4B9", "U1.8"], "GND": ["J1.A1B12", "U1.1"]}}
+
+
+def test_ledger_locks_user_dimensions():
+    doc = build_ledger(_spec(), _board())
+    validate_ledger(doc)
+    outline = [c for c in doc["constraints"] if c["type"] == "board_outline"][0]
+    assert outline["locked"] is True
+    assert outline["value"]["width_mm"] == 30
+    assert outline["source"] == "user"
+
+
+def test_component_selection_is_not_locked_by_default():
+    doc = build_ledger(_spec(), _board())
+    sel = [c for c in doc["constraints"] if c["type"] == "component_selection"]
+    assert len(sel) == 2 and all(c["locked"] is False for c in sel)
+
+
+def test_locked_conflict_detected():
+    doc = build_ledger(_spec(), _board())
+    conflicts = check_locked(doc, [
+        {"type": "board_outline", "value": {"width_mm": 40, "height_mm": 30}},
+        {"type": "cost_limit", "value": {"cny": 20}},
+    ])
+    assert len(conflicts) == 1
+    assert "board_outline" in conflicts[0]["constraint_type"]
+
+
+def test_same_value_is_not_conflict():
+    doc = build_ledger(_spec(), _board())
+    assert check_locked(doc, [{"type": "board_outline",
+                               "value": {"width_mm": 30, "height_mm": 20}}]) == []

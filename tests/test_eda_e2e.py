@@ -19,7 +19,11 @@ from hwagent.pipeline import create
 from hwagent.revise import revise
 
 ROOT = Path(__file__).resolve().parents[1]
-CFG = Config(parts_catalog=str(ROOT / "hardware-knowledge/parts/catalog.json"),
+# Explicitly disable the LLM (equivalent to ``new --no-llm``) so planning is
+# the deterministic rules fallback even when the ambient environment exports
+# HWAGENT_LLM_BASE_URL / HWAGENT_LLM_API_KEY.
+CFG = Config(base_url=None, api_key=None,
+             parts_catalog=str(ROOT / "hardware-knowledge/parts/catalog.json"),
              rules_dir=str(ROOT / "hardware-knowledge/interfaces"))
 
 pytestmark = pytest.mark.skipif(
@@ -28,6 +32,55 @@ pytestmark = pytest.mark.skipif(
 
 EXPORTS = ("gerber.zip", "bom.xlsx", "pick-and-place.xlsx",
            "board.step", "pcb-2d.png")
+
+# Read the real PCB state (outline polyline on layer 11, layer stack, pad
+# nets) so E2E can prove the revision did not move the locked outline/layers
+# and did move U1.4 to RESET.
+PCB_PROBE_JS = r"""
+for (let i = 0; i < 30; i++) {
+  const cur = await eda.dmt_Project.getCurrentProjectInfo().catch(() => null);
+  if (cur) break;
+  await new Promise(r => eda.sys_Timer.setTimeoutTimer('pp' + i, 500, r));
+}
+const cur = await eda.dmt_Project.getCurrentProjectInfo();
+if (!cur) throw new Error('工程未就绪');
+await eda.dmt_Project.waitForReady(cur.uuid).catch(() => false);
+const pcbs = await eda.dmt_Pcb.getAllPcbsInfo();
+if (!pcbs || !pcbs.length) throw new Error('工程内没有 PCB 文档');
+const pcb = pcbs[0];
+const tab = await eda.dmt_EditorControl.openDocument(pcb.uuid);
+if (tab) { await eda.dmt_EditorControl.waitForDocumentReady(tab, 60000);
+           await eda.dmt_EditorControl.activateDocument(tab); }
+const res = { copper: null, layerIds: [], outline: [], pads: [] };
+try { res.copper = await eda.pcb_Layer.getTheNumberOfCopperLayers(); }
+catch (e) {}
+try {
+  res.layerIds = (await eda.pcb_Layer.getAllLayers())
+    .map(l => Number(l.id)).sort((a, b) => a - b);
+} catch (e) {}
+const ids = await eda.pcb_PrimitivePolyline.getAllPrimitiveId();
+for (const id of (ids || [])) {
+  const p = await eda.pcb_PrimitivePolyline.get(id);
+  if (!p || Number(p.getState_Layer()) !== 11) continue;
+  let poly = null;
+  try { poly = p.getState_Polygon(); } catch (e) {}
+  res.outline.push({ layer: Number(p.getState_Layer()),
+                     width: Number(p.getState_LineWidth()), poly });
+}
+const cids = await eda.pcb_PrimitiveComponent.getAllPrimitiveId();
+for (const id of (cids || [])) {
+  const c = await eda.pcb_PrimitiveComponent.get(id);
+  const ref = c && c.getState_Designator ? c.getState_Designator() : '';
+  const pins = await eda.pcb_PrimitiveComponent.getAllPinsByPrimitiveId(id);
+  for (const p of (pins || [])) {
+    const pad = await eda.pcb_PrimitivePad.get(p.getState_PrimitiveId());
+    if (!pad) continue;
+    res.pads.push({ ref, pin: String(p.getState_PadNumber()),
+                    net: String(pad.getState_Net() || '') });
+  }
+}
+return res;
+"""
 
 
 def _status(verify):
@@ -47,6 +100,39 @@ def _assert_exports(root: Path) -> None:
         hits = list(root.rglob(name))
         assert hits, f"缺少导出文件 {name}"
         assert any(p.is_file() and p.stat().st_size > 0 for p in hits), name
+
+
+def _pcb_probe(root: Path) -> dict:
+    """Query the saved PCB: copper/layer stack, outline polylines, pad nets."""
+    from hwagent.eda.lceda import LcedaAdapter
+
+    adapter = LcedaAdapter()
+    session = adapter.open(_eprj3(root))
+    try:
+        out = adapter.invoke(session, PCB_PROBE_JS, timeout_ms=180_000)
+    finally:
+        adapter.close(session)
+    assert isinstance(out, dict), out
+    return out
+
+
+def _outline(out: dict) -> list:
+    return sorted(out.get("outline") or [],
+                  key=lambda x: json.dumps(x, sort_keys=True))
+
+
+def _erc_detail(verify) -> dict:
+    for check in verify.to_dict()["checks"]:
+        if check["name"] != "eda_erc":
+            continue
+        raw = (check.get("details") or [{}])[0]
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw)
+            except json.JSONDecodeError:
+                return {}
+        return raw if isinstance(raw, dict) else {}
+    return {}
 
 
 def _assert_common_verdicts(verify) -> None:
@@ -100,24 +186,43 @@ def test_case2_revise_eda(tmp_path):
     assert res.verify.passed is True, res.verify.to_dict()
     before = res.project.read_doc("board")
     before_outline = before["board"]["outline"]
+    before_pcb = _pcb_probe(tmp_path / "blink1")
 
     out = revise(res.project, "LED换成RGB三色，并增加停止/启动按键", CFG)
     assert out.verify.passed is True, out.verify.to_dict()
     _assert_common_verdicts(out.verify)
     _eprj3(tmp_path / "blink1")
     _assert_exports(tmp_path / "blink1")
+    after_pcb = _pcb_probe(tmp_path / "blink1")
 
     board = res.project.read_doc("board")
     assert {"D2", "R10", "R11", "R12", "SW2", "R13"} <= set(board["instances"])
     assert board["nets"]["RESET"] == ["U1.4", "R13.2", "SW2.1", "SW2.2"]
     # Locked constraints: the board outline must not move.
     assert board["board"]["outline"] == before_outline
+    # ... and neither must the PCB outline/layer stack.
+    assert after_pcb["copper"] == before_pcb["copper"]
+    assert after_pcb["layerIds"] == before_pcb["layerIds"]
+    assert _outline(after_pcb) == _outline(before_pcb)
+    # The changed pin must land on RESET on the real PCB too.
+    pads = {(p["ref"], p["pin"]): p["net"] for p in after_pcb["pads"]}
+    assert pads[("U1", "4")] == "RESET"
+
+    # ERC: warnings are recorded (verify.json details), but the added symbols
+    # must no longer sit outside the A4 sheet.
+    erc = _erc_detail(out.verify)
+    assert "OBJECTOUTSIDESHEET" not in (erc.get("rules") or []), erc
+    # Only errors fail the gate; a remaining warning such as ATTRMATCHCODE is
+    # reported in verify.json/report instead of being hidden.
+    assert erc.get("errors") in (0, None)
 
     eda = json.loads((tmp_path / "blink1" / "eda.json").read_text("utf-8"))
     assert eda["used_eda"] is True
     assert eda["failure"] is None and eda["export_error"] is None
     assert eda["used_editor_fallback"] is True
+    assert eda["keepouts"] >= 1  # USB-C body keepout rebuilt
     assert eda["rats"] == []
     assert any(r.get("kind") == "eda_revision"
                and r.get("used_editor_fallback") is True
+               and r.get("keepouts", 0) >= 1
                for r in out.verify.repairs)

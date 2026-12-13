@@ -64,9 +64,13 @@ hwagent restore projects/blink1 --to projects/blink1/checkpoints/<快照目录>
 
 - 离线确定性核心先更新 `board.yaml` / `constraints.yaml` / 网表；
 - 若 `project.eprj3` 存在且编辑器可用，则按 `design_map.json` **只删除变更引脚的线/标签/符号**，
-  再补充新器件与新引脚；新增 PCB 器件放在既有布局的空闲区，不会移动原器件；
-- 增量网络交给编辑器自动布线（USB-C 禁布区会重建），并在 `eda.json` / `verify.json` 的
-  `used_editor_fallback` 中如实记录；
+  再补充新器件与新引脚；变更引脚（如 `U1.4`）留在原图页 `P1`，新增器件放到同一原理图的第二张
+  A4 图页 `P2`（与基础网格一致，全部在 0..1170 × 0..825 内，不再产生 `OBJECTOUTSIDESHEET`）；
+  `design_map.json` 每条新映射都记录所在 `page`；
+- 新增 PCB 器件放在既有布局的空闲区，不会移动原器件；板框/层数保持锁定；
+- 增量网络交给编辑器自动布线，并重建 USB-C 本体与焊盘间隙禁布区（`eda.json` 的 `keepouts`
+  记录数量）；若板上有 USB 连接器却拿不到其焊盘，则**失败关闭**而不是以空禁布区继续布线；
+- 无新增/变更时不触发自动布线（不做无意义的拆线重布）；
 - 补丁任意一步失败都会标记 `eda_revision` 失败，不会伪报成功。
 
 ## 案例 1：555 呼吸灯板
@@ -78,6 +82,13 @@ hwagent restore projects/blink1 --to projects/blink1/checkpoints/<快照目录>
 - 产出：26 器件 / 18 网络原理图（ERC 0 error），Ø45mm 圆形 2 层 PCB（0 飞线、几何/间距 DRC 0 error、
   1 条已知 Netlist Error 由 PCB pad-net 比对独立核验），Gerber + BOM（19 个 C 号全部在线核验）+ 坐标 + STEP 已归档
 - 详见 [examples/555-breathing-led/README.md](examples/555-breathing-led/README.md)
+
+## ERC 口径
+
+ERC 的 warning 与 error 分开处理：`verify.json` 的 `eda_erc.details` 会记录规则名、总数、
+warning 数（例如 `ATTRMATCHCODE`），但只有 `fatalError`/`error` 会使 `eda_erc` 失败；warning
+不再阻断构建。增量改版把新增器件放在 `P2` 后，`OBJECTOUTSIDESHEET` 应完全消失；若仍有其它
+warning，会在 `verify.json` / `report.html` 中如实列出。
 
 ## 已知限制（如实声明）
 

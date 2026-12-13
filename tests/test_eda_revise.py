@@ -14,7 +14,9 @@ import pytest
 
 from hwagent.config import Config
 from hwagent.eda.base import EdaError
-from hwagent.eda.revise import (_box, _overlap, _place_added_pcb, patch_eda)
+from hwagent.eda.revise import (A4_H, A4_W, SYM_MARGIN, _box, _overlap,
+                                _place_added_pcb, _place_added_symbols,
+                                _usb_keepouts, patch_eda)
 from hwagent.parts.catalog import Catalog
 from hwagent.pcbgen.placer import place
 from hwagent.pcbgen.sizes import package_size_mil
@@ -53,14 +55,17 @@ class FakePatchAdapter:
             for c in job["changed"]:
                 mapped.append({"ref": c["ref"], "pin": c["pin"],
                                "net": c["net"], "componentId": c["componentId"],
-                               "wireId": "w-changed", "labelId": "l-changed"})
+                               "wireId": "w-changed", "labelId": "l-changed",
+                               "page": "P1"})
             for p in job["add"]:
                 for pin, net in p["pins"].items():
                     mapped.append({"ref": p["ref"], "pin": pin, "net": net,
                                    "componentId": "c-" + p["ref"],
-                                   "wireId": "w-new", "labelId": "l-new"})
+                                   "wireId": "w-new", "labelId": "l-new",
+                                   "page": "P2"})
             return {"removed": len(job["remove"]), "added": len(job["add"]),
-                    "errors": [], "map": mapped}
+                    "errors": [], "map": mapped,
+                    "basePage": "P1", "addedPage": "P2" if job["add"] else None}
         if "pcb_PrimitiveComponent.create" in js:
             job = self._job(js)
             self.jobs.append({"kind": "pcb", **job})
@@ -77,7 +82,10 @@ class FakePatchAdapter:
             self.jobs.append({"kind": "autoroute", **job})
             return {"state": "completed", "rats": [], "errors": []}
         if "getAllPinsByPrimitiveId" in js:
-            return {"pads": [], "errors": []}
+            # The 555 board carries a USB-C connector, so the full pad map
+            # must include its pads or the fail-closed keepout rebuild rejects
+            # the run. Two pads give the body rectangle a positive extent.
+            return {"pads": _USB_PADS, "errors": []}
         return {}
 
 
@@ -146,6 +154,123 @@ def test_added_parts_are_placed_clear_of_existing(boards):
         boxes[ref] = box
 
 
+def test_added_symbols_use_on_sheet_p2_grid(boards):
+    before, after = boards
+    pos = _place_added_symbols(before, after, _runtime_parts(after))
+    assert set(pos) == {"D2", "R10", "R11", "R12", "SW2", "R13"}
+    for x, y in pos.values():
+        assert SYM_MARGIN <= x <= A4_W - SYM_MARGIN
+        assert SYM_MARGIN <= y <= A4_H - SYM_MARGIN
+
+
+def _usb_board(extra_part: bool = False) -> dict:
+    board = {
+        "board": {"outline": {"shape": "rect",
+                              "width_mm": 30, "height_mm": 20}},
+        "instances": {"J1": {"kind": "connector", "package": "USB-C-SMD"}},
+        "nets": {},
+    }
+    if extra_part:
+        board["instances"]["R1"] = {"kind": "resistor", "package": "R0805",
+                                    "lcsc": "R1LCSC"}
+        board["nets"]["+5V"] = ["R1.1"]
+    return board
+
+
+def _usb_runtime() -> dict:
+    return {"R1LCSC": {"library_uuid": "lib-R1", "symbol_name": "R",
+                       "device_uuid": "dev-R1"}}
+
+
+_USB_PADS = [
+    {"ref": "J1", "pin": "1", "x": 0, "y": 0,
+     "shape": ["RECT", 20, 40], "net": "GND", "layer": 1},
+    {"ref": "J1", "pin": "2", "x": 100, "y": 100,
+     "shape": ["RECT", 20, 40], "net": "+5V", "layer": 1},
+]
+
+
+class _NoUsbPads(FakePatchAdapter):
+    def invoke(self, session, js, timeout_ms=120_000):
+        if ("getAllPinsByPrimitiveId" in js
+                and "pcb_PrimitiveComponent.create" not in js
+                and "startAutoRouting" not in js):
+            return {"pads": [], "errors": []}
+        return super().invoke(session, js, timeout_ms)
+
+
+class _UsbPads(FakePatchAdapter):
+    def invoke(self, session, js, timeout_ms=120_000):
+        if ("getAllPinsByPrimitiveId" in js
+                and "pcb_PrimitiveComponent.create" not in js
+                and "startAutoRouting" not in js):
+            return {"pads": list(_USB_PADS), "errors": []}
+        return super().invoke(session, js, timeout_ms)
+
+
+def test_usb_keepouts_fail_closed_without_pads():
+    board = _usb_board()
+    with pytest.raises(EdaError, match="USB"):
+        _usb_keepouts(board, [])
+    with pytest.raises(EdaError, match="USB"):
+        _usb_keepouts(board, None)
+
+
+def test_usb_keepouts_cover_connector_body():
+    board = _usb_board()
+    pads = [{"ref": "J1", "pin": str(i),
+             "x": 0 if i % 2 else 40, "y": 0 if i < 2 else 100,
+             "shape": ["RECT", 20, 40], "net": "GND"} for i in range(4)]
+    keepouts = _usb_keepouts(board, pads)
+    assert keepouts
+    assert any(k.get("ref") == "J1" for k in keepouts)
+
+
+def test_patch_fails_closed_when_usb_pads_missing(tmp_path):
+    before = _usb_board()
+    after = _usb_board(extra_part=True)
+    with pytest.raises(EdaError, match="USB"):
+        patch_eda(_NoUsbPads(), tmp_path, FakeEda(), before, after,
+                  _usb_runtime())
+
+
+def test_patch_recreates_usb_keepouts(tmp_path):
+    before = _usb_board()
+    after = _usb_board(extra_part=True)
+    adapter = _UsbPads()
+    out = patch_eda(adapter, tmp_path, FakeEda(), before, after, _usb_runtime())
+    assert out["keepouts"]
+    kinds = {j["kind"]: j for j in adapter.jobs}
+    assert kinds["autoroute"]["keepouts"] == out["keepouts"]
+
+
+def test_patch_fails_closed_on_keepout_errors(tmp_path):
+    before = _usb_board()
+    after = _usb_board(extra_part=True)
+
+    class BadKeepout(_UsbPads):
+        def invoke(self, session, js, timeout_ms=120_000):
+            if "startAutoRouting" in js:
+                return {"state": "completed", "rats": [],
+                        "errors": ["keepout: BOOM"]}
+            return super().invoke(session, js, timeout_ms)
+
+    with pytest.raises(EdaError, match="禁布区"):
+        patch_eda(BadKeepout(), tmp_path, FakeEda(), before, after,
+                  _usb_runtime())
+
+
+def test_patch_is_noop_without_delta(boards, tmp_path):
+    _before, after = boards
+    adapter = FakePatchAdapter()
+    out = patch_eda(adapter, tmp_path, FakeEda(), after, after,
+                    _runtime_parts(after))
+    assert adapter.invokes == []
+    assert out["used_editor_fallback"] is False
+    assert out["autoroute"] is None
+    assert out["keepouts"] == []
+
+
 def test_patch_targets_only_changed_pin_and_new_parts(boards, tmp_path):
     before, after = boards
     root = tmp_path / "proj"
@@ -171,13 +296,20 @@ def test_patch_targets_only_changed_pin_and_new_parts(boards, tmp_path):
     # The changed pin must also move on the PCB, not only in the schematic.
     assert kinds["pcb"]["changes"] == [
         {"ref": "U1", "pin": "4", "net": "RESET"}]
-    assert kinds["autoroute"]["keepouts"] == []
+    # The USB-C body keepout is rebuilt from the full pad map.
+    assert kinds["autoroute"]["keepouts"]
+    assert out["keepouts"] == kinds["autoroute"]["keepouts"]
 
     new_map = json.loads((root / "design_map.json").read_text("utf-8"))
     updated = {(e["ref"], e["pin"]): e["net"] for e in new_map}
     assert updated[("U1", "4")] == "RESET"
     assert updated[("SW2", "1")] == "RESET"
     assert updated[("D2", "2")] == "+5V"
+    # Every new map entry records the page it was added to.
+    pages = {(e["ref"], e["pin"]): e["page"] for e in new_map if e.get("page")}
+    assert pages[("U1", "4")] == "P1"
+    assert pages[("SW2", "1")] == "P2"
+    assert pages[("D2", "2")] == "P2"
 
 
 def test_patch_fails_closed_without_design_map(boards, tmp_path):

@@ -20,17 +20,63 @@ from ..pcbgen.sizes import package_size_mil
 from .base import EdaError, mm_to_mil
 
 # Match ``schgen.layout`` (X0/DX/DY) so new symbols sit on the same grid rows.
-SYM_X0, SYM_DX, SYM_DY = 140, 250, 180
+SYM_X0, SYM_DX, SYM_Y0, SYM_DY = 140, 250, 650, 180
+SYM_COLS = 4
+# A4 landscape source coordinates (origin top-left, y grows downward).
+A4_W, A4_H = 1170, 825
+# Conservative half-extent so a symbol body never pokes past the sheet edge.
+SYM_MARGIN = 80
 
 PATCH_JS = r"""
 const JOB = __JOB__;
 const projectId = (await eda.dmt_Project.getCurrentProjectInfo()).uuid;
 const schs = await eda.dmt_Schematic.getAllSchematicsInfo();
 if (!schs || !schs.length) throw new Error('工程内没有原理图');
-const sch = schs[0];
-const page = (sch.page && sch.page[0]) || {};
-const identity = { projectId, schematicName: sch.name, pageName: page.name };
-const res = { removed: 0, added: 0, errors: [], map: [] };
+let sch = schs[0];
+let pages = (sch.page || []);
+let basePage = pages[0] || {};
+let addedPage = null;
+const res = { removed: 0, added: 0, errors: [], map: [],
+              basePage: basePage.name || null, addedPage: null };
+
+// Added parts live on a second page so they stay inside the A4 sheet. Creating
+// a page updates the project tree asynchronously, so re-read it after the
+// create/rename and only then build the page identities.
+if ((JOB.add || []).length) {
+  addedPage = pages.find(p => p && String(p.name || '').toLowerCase() === 'p2')
+              || (pages.length > 1 ? pages[1] : null);
+  if (!addedPage) {
+    const pageUuid = await eda.dmt_Schematic.createSchematicPage(sch.uuid);
+    if (!pageUuid) throw new Error('createSchematicPage 失败');
+    await eda.dmt_Project.waitForReady(projectId).catch(() => false);
+    const reread = await eda.dmt_Schematic.getAllSchematicsInfo();
+    if (reread && reread.length) {
+      sch = reread[0];
+      pages = sch.page || [];
+    }
+    addedPage = pages.find(p => p && p.uuid === pageUuid)
+                || pages[pages.length - 1];
+  }
+  if (!addedPage || !addedPage.uuid) {
+    throw new Error('无法定位新增原理图页 P2');
+  }
+  // Stable name for design_map; the editor may normalise it, so re-read.
+  if (String(addedPage.name || '').toLowerCase() !== 'p2') {
+    await eda.dmt_Schematic.modifySchematicPageName(addedPage.uuid, 'P2')
+      .catch(() => false);
+    await eda.dmt_Project.waitForReady(projectId).catch(() => false);
+  }
+  const info = await eda.dmt_Schematic.getSchematicPageInfo(addedPage.uuid)
+    .catch(() => null);
+  if (info && info.name) addedPage.name = info.name;
+  res.addedPage = addedPage.name || null;
+}
+basePage = pages.find(p => p && (!addedPage || p.uuid !== addedPage.uuid))
+           || basePage || pages[0] || {};
+const baseIdentity = { projectId, schematicName: sch.name,
+                       pageName: basePage.name };
+const addedIdentity = addedPage
+  ? { projectId, schematicName: sch.name, pageName: addedPage.name } : null;
 
 // 1) remove only the changed pins' label/flag, then the wire. Deleting a
 // wire can cascade-delete its attached label, so remove the label first.
@@ -42,7 +88,7 @@ for (const e of (JOB.remove || [])) {
   try {
     if (e.labelId) {
       const r = await eda.sch_SourcePrimitiveAttribute.removeNetLabel(
-        { ...identity, primitiveId: e.labelId, net: e.net });
+        { ...baseIdentity, primitiveId: e.labelId, net: e.net });
       if (r && r.ok === false && !benign(r.error && r.error.code)) {
         res.errors.push('remove label ' + e.ref + '.' + e.pin + ': '
                         + (r.error && r.error.code));
@@ -50,7 +96,7 @@ for (const e of (JOB.remove || [])) {
     }
     if (e.flagId) {
       const r = await eda.sch_SourcePrimitiveComponent.removeNetFlag(
-        { ...identity, primitiveId: e.flagId });
+        { ...baseIdentity, primitiveId: e.flagId });
       if (r && r.ok === false && !benign(r.error && r.error.code)) {
         res.errors.push('remove flag ' + e.ref + '.' + e.pin + ': '
                         + (r.error && r.error.code));
@@ -58,7 +104,7 @@ for (const e of (JOB.remove || [])) {
     }
     if (e.wireId) {
       const r = await eda.sch_SourcePrimitiveWire.remove(
-        { ...identity, primitiveId: e.wireId });
+        { ...baseIdentity, primitiveId: e.wireId });
       if (r && r.ok === false && !benign(r.error && r.error.code)) {
         res.errors.push('remove wire ' + e.ref + '.' + e.pin + ': '
                         + (r.error && r.error.code));
@@ -74,8 +120,9 @@ for (const e of (JOB.remove || [])) {
 // 2) add the new component symbols before querying any pin geometry.
 const primIds = {};
 for (const p of (JOB.add || [])) {
+  if (!addedIdentity) { res.errors.push('add ' + p.ref + ': 无新增图页'); continue; }
   const r = await eda.sch_SourcePrimitiveComponent.add({
-    ...identity, libraryUuid: p.libraryUuid, name: p.symbolName,
+    ...addedIdentity, libraryUuid: p.libraryUuid, name: p.symbolName,
     x: p.x, y: p.y, designator: p.ref, rotation: 0 });
   if (r && r.ok) {
     primIds[p.ref] = r.value.primitiveId;
@@ -96,7 +143,7 @@ const dirOf = { left: [-1, 0], right: [1, 0], top: [0, 1], bottom: [0, -1] };
 
 // Mirror schgen/emit.py: snap the label/flag anchor onto the 10-unit grid and
 // jog the stub when the pin itself is 5 units off it.
-async function addStub(ref, componentId, pin, net) {
+async function addStub(identity, pageName, ref, componentId, pin, net) {
   const g = await eda.sch_SourcePin.getGeometry(
     { ...identity, primitiveId: componentId });
   if (!g || !g.ok) { res.errors.push('pinGeo ' + ref + '.' + pin); return null; }
@@ -128,7 +175,7 @@ async function addStub(ref, componentId, pin, net) {
                     + (w && w.error ? w.error.code : 'failed'));
     return null;
   }
-  const entry = { ref, pin, net, componentId,
+  const entry = { ref, pin, net, componentId, page: pageName,
                   wireId: (w.value || {}).primitiveId };
   let termOk = false;
   if (net === 'GND' && dy === -1) {
@@ -154,23 +201,28 @@ async function addStub(ref, componentId, pin, net) {
   return entry;
 }
 
-// 3) changed pins on existing symbols.
+// 3) changed pins on existing symbols stay on the base page.
 for (const c of (JOB.changed || [])) {
-  await addStub(c.ref, c.componentId, c.pin, c.net);
+  await addStub(baseIdentity, basePage.name, c.ref, c.componentId, c.pin, c.net);
 }
-// 4) pins of the new symbols.
+// 4) pins of the new symbols live on the added page.
 for (const p of (JOB.add || [])) {
-  if (!primIds[p.ref]) continue;
+  if (!primIds[p.ref] || !addedIdentity) continue;
   for (const [pin, net] of Object.entries(p.pins || {})) {
-    await addStub(p.ref, primIds[p.ref], pin, net);
+    await addStub(addedIdentity, addedPage.name, p.ref, primIds[p.ref], pin, net);
   }
 }
 await eda.sch_SourceDocument.waitForPersistReady({ projectId }).catch(() => {});
-const tabId = await eda.dmt_EditorControl.openDocument(page.uuid)
-  .catch(() => undefined);
-if (tabId) {
-  await eda.dmt_EditorControl.waitForDocumentReady(tabId, 60000)
-    .catch(() => false);
+// Open the added page first, then the base page, so both canvases rebuild
+// before the project-wide consistency wait.
+for (const pg of [addedPage, basePage]) {
+  if (!pg || !pg.uuid) continue;
+  const tabId = await eda.dmt_EditorControl.openDocument(pg.uuid)
+    .catch(() => undefined);
+  if (tabId) {
+    await eda.dmt_EditorControl.waitForDocumentReady(tabId, 60000)
+      .catch(() => false);
+  }
 }
 await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 60000 })
   .catch(() => {});
@@ -385,24 +437,39 @@ def _place_added_pcb(board_before: dict, board_after: dict,
 
 def _place_added_symbols(board_before: dict, board_after: dict,
                          runtime_parts) -> dict[str, tuple[float, float]]:
-    """Place new symbols on fresh rows below the existing schematic symbols."""
-    from ..schgen.layout import layout_schematic
+    """Place new symbols on the fresh page using the base grid from the top.
 
+    Added parts go on the second schematic page (``P2``), which is its own A4
+    sheet. The first row starts at ``SYM_Y0`` and grows downward; every anchor
+    must stay inside the A4 bounds with a conservative symbol-body margin so
+    ERC cannot report ``OBJECTOUTSIDESHEET``.
+    """
     before_instances = board_before.get("instances") or {}
-    base = layout_schematic(board_before, runtime_parts) if before_instances \
-        else {"parts": []}
-    ys = [p["y"] for p in base.get("parts") or []]
-    min_y = min(ys) if ys else 650
     added = sorted(set(board_after.get("instances") or {}) - set(before_instances))
     out: dict[str, tuple[float, float]] = {}
     for i, ref in enumerate(added):
         inst = board_after["instances"][ref]
         rp = runtime_parts[inst["lcsc"]]
-        ax = float(getattr(rp, "align_x", 0.0) or 0.0)
-        ay = float(getattr(rp, "align_y", 0.0) or 0.0)
-        out[ref] = (SYM_X0 + (i % 4) * SYM_DX + ax,
-                    min_y - SYM_DY * (1 + i // 4) + ay)
+        ax = float(_runtime_align(rp, "align_x"))
+        ay = float(_runtime_align(rp, "align_y"))
+        x = SYM_X0 + (i % SYM_COLS) * SYM_DX + ax
+        y = SYM_Y0 - (i // SYM_COLS) * SYM_DY + ay
+        if not (SYM_MARGIN <= x <= A4_W - SYM_MARGIN
+                and SYM_MARGIN <= y <= A4_H - SYM_MARGIN):
+            raise EdaError(
+                f"{ref}: 新增符号超出 A4 图页 (x={x:.0f}, y={y:.0f})")
+        out[ref] = (x, y)
     return out
+
+
+def _runtime_align(rp, name: str) -> float:
+    value = getattr(rp, name, None)
+    if value is None and isinstance(rp, dict):
+        value = rp.get(name)
+    try:
+        return float(value or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def _runtime_field(rp, name: str) -> str:
@@ -429,6 +496,15 @@ def patch_eda(adapter, project_root: Path, eda, board_before: dict,
         for pin, net in after.items():
             if before.get(pin) != net:
                 changed.append((ref, pin, net))
+
+    # Nothing to revise: skip the editor entirely. In particular, do not rip up
+    # and re-route the whole board for an empty delta.
+    if not added and not changed:
+        return {"schematic": {"removed": 0, "added": 0, "errors": [], "map": [],
+                              "basePage": None, "addedPage": None},
+                "pcb": {"added": 0, "changed": 0, "pads": [], "errors": []},
+                "autoroute": None, "keepouts": [], "rats": [],
+                "used_editor_fallback": False}
 
     map_path = root / "design_map.json"
     old_map: list[dict] = []
@@ -536,23 +612,30 @@ def patch_eda(adapter, project_root: Path, eda, board_before: dict,
         raise EdaError(f"编辑器自动布线未完成: state={rout.get('state')}")
     rats = rout.get("rats") or []
     return {"schematic": out, "pcb": pout, "autoroute": rout,
-            "rats": rats, "used_editor_fallback": True}
+            "keepouts": keepouts, "rats": rats, "used_editor_fallback": True}
 
 
 def _usb_keepouts(board_doc: dict, pads) -> list[dict]:
-    """Body + inter-pad gap NO_WIRES rectangles (same as ``new``)."""
-    from ..pcbgen.writer import (_usb_gap_keepouts as gap_rects,
-                                 _usb_keepouts as body_rects)
+    """Body + inter-pad gap NO_WIRES rectangles (same as ``new``).
 
-    if not pads:
+    Fail closed when the board has a USB connector but the pad map is missing
+    or carries none of its pads: an empty list would silently let the editor
+    router run copper under the connector.
+    """
+    from ..pcbgen.writer import (_usb_gap_keepouts as gap_rects,
+                                 _usb_keepouts as body_rects, _usb_refs)
+
+    usb_refs = _usb_refs(board_doc)
+    if not usb_refs:
         return []
-    instances = board_doc.get("instances") or {}
-    usb_refs = {ref for ref, inst in instances.items()
-                if "usb" in str((inst or {}).get("package") or "").lower()}
+    raw = [p for p in (pads or []) if isinstance(p, dict)]
+    usb_pads = [p for p in raw if p.get("ref") in usb_refs]
+    if not usb_pads:
+        raise EdaError(
+            "USB 连接器焊盘数据缺失（allpads 为空或缺少 USB 焊盘），"
+            "无法重建禁布区")
     clean = []
-    for pad in pads:
-        if not isinstance(pad, dict):
-            continue
+    for pad in raw:
         geom = pad_geometry(pad.get("shape"))
         w = h = None
         if geom is not None:
@@ -564,4 +647,7 @@ def _usb_keepouts(board_doc: dict, pads) -> list[dict]:
         clean.append({"ref": pad.get("ref"), "x": pad.get("x"),
                       "y": pad.get("y"), "w": w, "h": h,
                       "net": pad.get("net")})
-    return body_rects(board_doc, clean) + gap_rects(board_doc, clean)
+    keepouts = body_rects(board_doc, clean) + gap_rects(board_doc, clean)
+    if not keepouts:
+        raise EdaError("USB 连接器禁布区为空，拒绝在无保护的情况下自动布线")
+    return keepouts

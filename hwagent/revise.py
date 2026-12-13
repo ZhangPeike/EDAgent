@@ -177,7 +177,7 @@ def revise(project: Project, prompt: str, cfg: Config, adapter=None,
     result = verify_project(project, [cfg.rules_dir], catalog, selection=selection)
 
     eda_summary = {"used_eda": False, "uuid": None,
-                   "used_editor_fallback": None, "rats": [],
+                   "used_editor_fallback": None, "rats": [], "keepouts": 0,
                    "export_files": [], "failure": None, "export_error": None,
                    "degraded": None}
     used_eda = False
@@ -186,6 +186,7 @@ def revise(project: Project, prompt: str, cfg: Config, adapter=None,
     export_files: list[str] = []
     used_fallback = None
     rats: list[str] = []
+    keepout_count = 0
 
     if not use_eda:
         eda_summary["degraded"] = "offline"
@@ -219,6 +220,7 @@ def revise(project: Project, prompt: str, cfg: Config, adapter=None,
                                       board, runtime, catalog=catalog)
                     used_fallback = bool(patch.get("used_editor_fallback"))
                     rats = patch.get("rats") or []
+                    keepout_count = len(patch.get("keepouts") or [])
                     # Re-run the offline + editor checks against the patched
                     # project: the editor verdicts are the source of truth.
                     result = verify_project(project, [cfg.rules_dir], catalog,
@@ -227,6 +229,7 @@ def revise(project: Project, prompt: str, cfg: Config, adapter=None,
                     result.repairs.append({
                         "kind": "eda_revision",
                         "used_editor_fallback": used_fallback,
+                        "keepouts": keepout_count,
                         "rats": rats})
                     if export_artifacts:
                         try:
@@ -257,6 +260,7 @@ def revise(project: Project, prompt: str, cfg: Config, adapter=None,
     eda_summary.update({
         "used_eda": used_eda,
         "used_editor_fallback": used_fallback,
+        "keepouts": keepout_count,
         "rats": rats,
         "export_files": export_files,
         "failure": eda_error,

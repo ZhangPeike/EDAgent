@@ -99,7 +99,8 @@ class LcedaAdapter:
                 f.write(js)
             return self._run(
                 [self.binary, "invoke", "--session", session,
-                 "--code-file", path, "--timeout", str(timeout_ms)],
+                 "--ext-uuid", "eda", "--code-file", path,
+                 "--timeout", str(timeout_ms)],
                 timeout_ms=timeout_ms + 15_000)
         finally:
             try:

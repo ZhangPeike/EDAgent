@@ -452,11 +452,15 @@ def cmd_export(args) -> int:
     payload = {"command": "export", "eda": False}
     adapter = LcedaAdapter()
     if eda_file is not None and adapter.available:
-        session = adapter.open(eda_file)
+        session = None
         try:
-            eda = EdaProject(folder, eda_file, "", session, {}, {}, {})
             try:
+                # open() is inside the guarded region so a live-path EdaError
+                # also emits the structured payload under --json.
+                session = adapter.open(eda_file)
+                eda = EdaProject(folder, eda_file, "", session, {}, {}, {})
                 payload.update(export_all(adapter, eda, project.root))
+                payload["eda"] = True
             except EdaError as e:
                 # Domain failure: emit a structured payload under --json, then
                 # let main() report the error and map it to exit code 1.
@@ -464,9 +468,9 @@ def cmd_export(args) -> int:
                     print(json.dumps({"command": "export", "error": str(e)},
                                      ensure_ascii=False, indent=2))
                 raise
-            payload["eda"] = True
         finally:
-            adapter.close(session)
+            if session is not None:
+                adapter.close(session)
     else:
         netlist = project.read_json("netlist")
         unverified = ["嘉立创EDA 未安装或无 project.eprj3；仅导出 Protel 网表"]

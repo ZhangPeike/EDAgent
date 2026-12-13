@@ -191,6 +191,29 @@ def test_cli_export_live_failure_is_nonzero(tmp_path, monkeypatch, capsys):
     assert "导出失败" in captured.err and "gerber: boom" in captured.err
 
 
+def test_cli_export_open_failure_emits_json(tmp_path, monkeypatch, capsys):
+    from hwagent import cli
+    from hwagent.eda.lceda import LcedaAdapter
+
+    root = _project(tmp_path)
+    (root / "project.eprj3").mkdir()
+    (root / "project.eprj3" / "x.eprj3").write_text("{}")
+
+    def boom(self, path):
+        raise EdaError("open boom")
+
+    closed = []
+    monkeypatch.setattr(LcedaAdapter, "available", property(lambda self: True))
+    monkeypatch.setattr(LcedaAdapter, "open", boom)
+    monkeypatch.setattr(LcedaAdapter, "close",
+                        lambda self, session: closed.append(session))
+    rc = cli.main(["export", str(root), "--all", "--json"])
+    assert rc == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload == {"command": "export", "error": "open boom"}
+    assert closed == []  # no session was opened, so close must not run
+
+
 def test_cli_export_live_success(tmp_path, monkeypatch, capsys):
     from hwagent import cli
     from hwagent.eda.lceda import LcedaAdapter

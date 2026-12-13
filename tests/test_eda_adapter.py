@@ -39,6 +39,7 @@ def test_invoke_uses_code_file_and_returns_value(tmp_path):
     assert a.invoke("s1", "return 1;") == {"ok": True, "total": 0}
     args, _, _ = runner.calls[0]
     assert "--code-file" in args and "--session" in args
+    assert args[args.index("--ext-uuid") + 1] == "eda"
 
 
 def test_runner_receives_timeout_in_seconds(tmp_path):

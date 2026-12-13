@@ -20,7 +20,8 @@ const tab = await eda.dmt_EditorControl.openDocument(pcb.uuid);
 if (!tab) throw new Error('openDocument 未返回文档');
 const ready = await eda.dmt_EditorControl.waitForDocumentReady(tab, 60000);
 if (!ready) throw new Error('waitForDocumentReady 未就绪');
-await eda.dmt_EditorControl.activateDocument(tab);
+const active = await eda.dmt_EditorControl.activateDocument(tab);
+if (!active) throw new Error('activateDocument 未激活文档');
 await new Promise(r => eda.sys_Timer.setTimeoutTimer('ex0', 1500, r));
 try { await save(await eda.pcb_ManufactureData.getGerberFile('gerber'),
                  DIRS.gerber, 'gerber.zip'); }

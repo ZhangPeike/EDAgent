@@ -19,13 +19,15 @@
 
 ```bash
 pip install -e .
-hwagent new "设计一个5V USB供电的555 LED呼吸灯，成本不超过10元，板子不大于30x20mm" -o projects/blink1
+hwagent new "设计一个5V USB供电的555 LED呼吸灯，成本不超过10元，板子不大于30x20mm" -o projects/blink1 --no-llm
 hwagent revise projects/blink1 "LED换成RGB三色，并增加停止/启动按键"
 hwagent verify projects/blink1
 hwagent parts --lcsc C2977777
 hwagent status projects/blink1
-hwagent restore projects/blink1 --to projects/blink1/checkpoints/<时间戳>-manual
+hwagent restore projects/blink1 --to projects/blink1/checkpoints/<快照目录>
 ```
+
+快照由 `new`（`initial`）、`revise`（`revise`）和 verify 修复（`verify-repair-*`）创建。
 
 产出：`requirements.yaml` / `board.yaml` / `constraints.yaml` / `netlist.json` /
 `parts_cache.json` / `verify.json` / `report.html`。
@@ -40,6 +42,8 @@ hwagent restore projects/blink1 --to projects/blink1/checkpoints/<时间戳>-man
 - 价格字段为估算值，报告逐项标注 `price_source`；下单前必须在线复核。
 
 ## 案例 1：555 呼吸灯板
+
+本节“ERC 0 error / DRC 0 error”指已归档的人工 EDA 工程 `examples/555-breathing-led/`，而非 Slice 2A 离线核心（后者将编辑器检查报告为未验证）。
 
 - 输入（一句需求）：「做一块锂电池供电的 555 呼吸灯板，要能 Type-C 充电」
 - 产出：26 器件 / 18 网络原理图（ERC 0 error），Ø45mm 圆形 2 层 PCB（0 飞线、几何 DRC 0 error），

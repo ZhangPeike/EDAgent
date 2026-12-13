@@ -71,15 +71,18 @@ def build_ledger(spec_doc: dict, board_doc: dict) -> dict:
 
 def check_locked(ledger_doc: dict, delta: list[dict]) -> list[dict]:
     conflicts: list[dict] = []
-    locked = {(c["type"], c["id"]): c for c in locked_constraints(ledger_doc)}
+    locked = locked_constraints(ledger_doc)
     for change in delta:
+        cid = change.get("id")
         ctype = change.get("type")
-        for (ltype, lid), con in locked.items():
-            if ltype != ctype and lid != change.get("id"):
-                continue
-            if ltype == ctype and _is_conflict(con.get("value"), change.get("value")):
-                conflicts.append({"constraint_id": lid,
-                                  "constraint_type": ctype,
+        if cid is not None:
+            targets = [c for c in locked if c.get("id") == cid]
+        else:
+            targets = [c for c in locked if c.get("type") == ctype]
+        for con in targets:
+            if _is_conflict(con.get("value"), change.get("value")):
+                conflicts.append({"constraint_id": con["id"],
+                                  "constraint_type": con.get("type"),
                                   "locked_value": con.get("value"),
                                   "requested": change.get("value")})
     return conflicts

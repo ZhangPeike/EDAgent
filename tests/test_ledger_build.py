@@ -41,3 +41,19 @@ def test_same_value_is_not_conflict():
     doc = build_ledger(_spec(), _board())
     assert check_locked(doc, [{"type": "board_outline",
                                "value": {"width_mm": 30, "height_mm": 20}}]) == []
+
+
+def test_id_match_with_wrong_type_still_conflicts():
+    doc = build_ledger(_spec(), _board())
+    conflicts = check_locked(doc, [{
+        "id": "CONST-BOARD-001", "type": "outline",
+        "value": {"width_mm": 40, "height_mm": 30}}])
+    assert len(conflicts) == 1
+    assert conflicts[0]["constraint_id"] == "CONST-BOARD-001"
+
+
+def test_shape_only_change_conflicts():
+    doc = build_ledger(_spec(), _board())
+    conflicts = check_locked(doc, [{
+        "type": "board_outline", "value": {"shape": "round"}}])
+    assert len(conflicts) == 1

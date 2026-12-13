@@ -15,11 +15,11 @@ class PlanOutcome:
     audit: list[dict] = field(default_factory=list)
 
 
-def plan(prompt: str, cfg: Config, catalog_keys=None, rules=None) -> PlanOutcome:
+def plan(prompt: str, cfg: Config, catalog_lcsc=None, rules=None) -> PlanOutcome:
     audit: list[dict] = []
     if cfg.llm_enabled:
         try:
-            doc = llm.propose(prompt, cfg, catalog_keys=catalog_keys, rules=rules)
+            doc = llm.propose(prompt, cfg, catalog_lcsc=catalog_lcsc, rules=rules)
             audit.append({"event": "llm_accepted", "model": cfg.model})
             return PlanOutcome(doc=doc, source="llm", audit=audit)
         except Exception as e:  # noqa: BLE001 - degrade, never fabricate

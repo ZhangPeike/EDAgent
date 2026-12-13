@@ -11,7 +11,7 @@ VALID = {
     "schema_version": 1,
     "kind": "spec",
     "spec": {
-        "input": {"vin_nominal_v": 5.0},
+        "input": {"vin_nominal_v": 5.0, "source": "USB"},
         "loads": [{"name": "LED", "current_ma": 20}],
         "interfaces": [{"kind": "usb", "connector": "USB-C"}],
         "environment": {"temp_c": "0..40"},
@@ -56,7 +56,7 @@ def test_llm_rejects_unverified_lcsc(monkeypatch):
     bad = dict(VALID, parts=[{"lcsc": "C999999"}])
     monkeypatch.setattr(llm, "_post_json", lambda *a, **k: bad)
     with pytest.raises(llm.PlannerUnavailable):
-        llm.propose("x", cfg, catalog_keys={"C7707"})
+        llm.propose("x", cfg, catalog_lcsc={"C7707"})
 
 
 def test_orchestrator_falls_back(monkeypatch):
@@ -79,3 +79,53 @@ def test_orchestrator_uses_llm(monkeypatch):
 def test_no_key_uses_fallback():
     outcome = plan_mod.plan("555 呼吸灯", Config())
     assert outcome.source == "rules_fallback"
+
+
+def test_llm_rejects_unsupported_supply(monkeypatch):
+    cfg = Config(base_url="http://x", api_key="k")
+    bad = json.loads(json.dumps(VALID))
+    bad["spec"]["input"] = {"vin_nominal_v": 12.0, "source": "industrial"}
+    calls = {"n": 0}
+
+    def fake(*a, **k):
+        calls["n"] += 1
+        return bad
+
+    monkeypatch.setattr(llm, "_post_json", fake)
+    with pytest.raises(llm.PlannerUnavailable):
+        llm.propose("x", cfg, catalog_lcsc={"C7707"})
+    assert calls["n"] == 2
+
+
+def test_transport_error_retries_then_raises(monkeypatch):
+    cfg = Config(base_url="http://x", api_key="k")
+    calls = {"n": 0}
+
+    def boom(*a, **k):
+        calls["n"] += 1
+        raise RuntimeError("network down")
+
+    monkeypatch.setattr(llm, "_post_json", boom)
+    with pytest.raises(llm.PlannerUnavailable):
+        llm.propose("x", cfg)
+    assert calls["n"] == 2
+
+
+def test_lcsc_allowlist_uses_ids_not_part_keys(monkeypatch):
+    cfg = Config(base_url="http://x", api_key="k")
+    monkeypatch.setattr(llm, "_post_json", lambda *a, **k: VALID)
+    # VALID contains no lcsc, so this passes; then a doc with a part key must fail:
+    bad = json.loads(json.dumps(VALID))
+    bad["parts"] = [{"lcsc": "tlc555_soic8"}]
+    monkeypatch.setattr(llm, "_post_json", lambda *a, **k: bad)
+    with pytest.raises(llm.PlannerUnavailable):
+        llm.propose("x", cfg, catalog_lcsc={"C7707"})
+
+
+def test_llm_accepts_allowlisted_lcsc(monkeypatch):
+    cfg = Config(base_url="http://x", api_key="k")
+    doc = json.loads(json.dumps(VALID))
+    doc["parts"] = [{"lcsc": "C7707"}]
+    monkeypatch.setattr(llm, "_post_json", lambda *a, **k: doc)
+    accepted = llm.propose("x", cfg, catalog_lcsc={"C7707"})
+    assert accepted["parts"][0]["lcsc"] == "C7707"

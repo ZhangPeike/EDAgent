@@ -38,7 +38,35 @@ def _post_json(cfg: Config, payload: dict, timeout: float = 60.0) -> dict:
         content = data["choices"][0]["message"]["content"]
     except (KeyError, IndexError, TypeError) as e:
         raise RuntimeError(f"LLM response shape invalid: {e}") from e
-    return json.loads(content) if isinstance(content, str) else content
+    if not isinstance(content, str):
+        return content
+    try:
+        return json.loads(content)
+    except json.JSONDecodeError as e:
+        raise RuntimeError(f"LLM content is not JSON: {e}") from e
+
+
+# Downstream slice-2A templates (555 / CH340N) can only build a 5V USB design.
+SUPPORTED_VIN_MIN = 4.75
+SUPPORTED_VIN_MAX = 5.25
+
+
+def _enforce_supply_envelope(doc) -> None:
+    """Reject proposals that the deterministic templates would silently misread."""
+    spec_input = (doc.get("spec") or {}).get("input") or {}
+    raw_vin = spec_input.get("vin_nominal_v")
+    try:
+        vin = float(raw_vin)
+    except (TypeError, ValueError):
+        raise ValueError(f"缺少或非法的输入电压 vin_nominal_v={raw_vin!r}，只支持 5V USB 供电") from None
+    if vin < SUPPORTED_VIN_MIN or vin > SUPPORTED_VIN_MAX:
+        raise ValueError(
+            f"不支持的输入电压 {vin:g}V，当前只支持 5V USB 供电（"
+            f"{SUPPORTED_VIN_MIN}-{SUPPORTED_VIN_MAX}V）"
+        )
+    source = str(spec_input.get("source", ""))
+    if "usb" not in source.lower():
+        raise ValueError(f"不支持的供电来源 {source!r}，当前只支持 USB 供电")
 
 
 def _lcsc_refs(doc) -> list[str]:
@@ -58,8 +86,8 @@ def _lcsc_refs(doc) -> list[str]:
     return found
 
 
-def propose(prompt: str, cfg: Config, catalog_keys=None, rules=None) -> dict:
-    known = sorted(catalog_keys or [])
+def propose(prompt: str, cfg: Config, catalog_lcsc=None, rules=None) -> dict:
+    known = sorted(catalog_lcsc or [])
     rule_ids = [r.get("id") for r in (rules or []) if r.get("id")]
     user = json.dumps({
         "prompt": prompt,
@@ -76,11 +104,12 @@ def propose(prompt: str, cfg: Config, catalog_keys=None, rules=None) -> dict:
     }
     errors: list[str] = []
     for _ in range(2):
-        doc = _post_json(cfg, payload)
         try:
+            doc = _post_json(cfg, payload)
             validate_requirements(doc)
+            _enforce_supply_envelope(doc)
             for lcsc in _lcsc_refs(doc):
-                if catalog_keys is not None and lcsc not in catalog_keys:
+                if catalog_lcsc is not None and lcsc not in catalog_lcsc:
                     raise ValueError(f"未核验的 LCSC 料号: {lcsc}")
             return doc
         except Exception as e:  # noqa: BLE001 - collect and retry

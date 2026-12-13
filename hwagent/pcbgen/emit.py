@@ -248,26 +248,6 @@ def emit_place_js(board_doc: dict, placements: dict, runtime_parts: dict) -> str
             .replace("__OUTLINE_LAYER__", str(BOARD_OUTLINE_LAYER)))
 
 
-# GND is never traced. A via-in-pad on every GND SMD pad ties the top and
-# bottom GND pours together where a pour island would otherwise leave a
-# ratline; the pour itself does all the connecting.
-GND_PAD_VIAS = r"""
-const seenVia = new Set();
-for (const v of ((await eda.pcb_PrimitiveVia.getAll()) || [])) {
-  seenVia.add(v.getState_Net() + ':' + Math.round(v.getState_X() * 100) + ':' +
-              Math.round(v.getState_Y() * 100));
-}
-for (const p of ((await eda.pcb_PrimitivePad.getAll()) || [])) {
-  if (String(p.getState_Net() || '') !== 'GND') continue;
-  if (Number(p.getState_Layer()) !== 1) continue;
-  const gx = Number(p.getState_X()), gy = Number(p.getState_Y());
-  const key = 'GND:' + Math.round(gx * 100) + ':' + Math.round(gy * 100);
-  if (seenVia.has(key)) continue;
-  await eda.pcb_PrimitiveVia.create('GND', gx, gy, 12, 24, 0, null, null, false);
-  seenVia.add(key);
-}
-"""
-
 ROUTES_TEMPLATE = r"""
 const JOB = __JOB__;
 const res = { tracks: 0, vias: 0, errors: [], rats: [] };
@@ -287,7 +267,6 @@ for (const v of JOB.vias) {
                                               v.diameter, 0, null, null, false);
   x ? res.vias++ : res.errors.push('via ' + v.net);
 }
-__GND_VIAS__
 if (JOB.pour) {
   const o = JOB.outline;
   const poly = o.shape === 'circle'
@@ -320,15 +299,75 @@ return res;
 # ``startAutoRouting`` is an asynchronous job: geometry is only committed when
 # the job reaches ``completed``. The fixed sleep in the plan is not enough, so
 # poll ``getAutoJobStatus`` and cancel a job that never finishes before pouring.
-# GND is excluded because it is poured, not routed.
+# GND is a PWR-class member (32 mil) and IS routed by this engine; only the
+# Python router skips GND. Routing GND here keeps ratlines empty without the
+# via-in-pad primitives that used to violate clearance.
 AUTOROUTE_TEMPLATE = r"""
 const JOB = __JOB__;
+const res = { errors: [] };
 const pcbs = await eda.dmt_Pcb.getAllPcbsInfo();
 const pcb = pcbs[0];
 const tab = await eda.dmt_EditorControl.openDocument(pcb.uuid);
 if (tab) { await eda.dmt_EditorControl.waitForDocumentReady(tab, 60000);
            await eda.dmt_EditorControl.activateDocument(tab); }
 await new Promise(r => eda.sys_Timer.setTimeoutTimer('ar0', 1000, r));
+// NO_WIRES (rule 5) on MULTI (layer 12) over the USB-C body: keep traces out
+// from under the connector before the router starts. stale regions with our
+// prefix are cleared first so a re-run does not accumulate duplicates.
+const staleKeepouts = [];
+for (const r of ((await eda.pcb_PrimitiveRegion.getAll()) || [])) {
+  let name = '';
+  try { name = String(r.getState_RegionName ? r.getState_RegionName()
+                                             : (r.getState_Name ? r.getState_Name() : '')); } catch (e) {}
+  if (name.indexOf('HWAGENT-NOWIRES') === 0) {
+    const id = r.getState_PrimitiveId ? r.getState_PrimitiveId() : null;
+    if (id) staleKeepouts.push(id);
+  }
+}
+if (staleKeepouts.length) {
+  try {
+    const cleared = await eda.pcb_PrimitiveRegion.delete(staleKeepouts);
+    if (cleared === false) res.errors.push('clear keepouts failed');
+  } catch (e) { res.errors.push('clear keepouts: ' + String(e).slice(0, 120)); }
+}
+let keepoutIndex = 0;
+for (const k of (JOB.keepouts || [])) {
+  const m = 13;  // keep the 32 mil class copper and its clearance off the edge
+  const x0 = k.x0 + m, x1 = k.x1 - m;
+  const y0 = k.y0, y1 = k.y1;
+  const w = x1 - x0, h = y1 - y0;
+  if (!(w > 0) || !(h > 0)) continue;
+  try {
+    // 'R' polygons grow toward -y, so anchor at the TOP edge y1.
+    await eda.pcb_PrimitiveRegion.create(
+      12, eda.pcb_MathPolygon.createPolygon(['R', x0, y1, w, h, 0, 0]),
+      [5], 'HWAGENT-NOWIRES-' + keepoutIndex, 10, false);
+    keepoutIndex++;
+  } catch (e) { res.errors.push('keepout: ' + String(e).slice(0, 120)); }
+}
+const o = JOB.outline;
+const poly = o.shape === 'circle'
+  ? eda.pcb_MathPolygon.createPolygon(['CIRCLE', 0, 0, o.radius_mil])
+  : eda.pcb_MathPolygon.createPolygon(['R', -o.width_mil / 2, o.height_mil / 2,
+                                      o.width_mil, o.height_mil, 0, 0]);
+// Create the top/bottom GND pours BEFORE routing so the engine sees them.
+// REMOVE only clears existing tracks/vias, not pours.
+const preExisting = await eda.pcb_PrimitivePour.getAll();
+const preHave = new Set((preExisting || []).map(p => p.getState_Layer() + ':' + p.getState_Net()));
+if (!preHave.has('1:GND')) {
+  await eda.pcb_PrimitivePour.create('GND', 1, poly, 'solid', false,
+                                     'GND-Top', 0, 10, false);
+}
+if (!preHave.has('2:GND')) {
+  await eda.pcb_PrimitivePour.create('GND', 2, poly, 'solid', false,
+                                     'GND-Bottom', 0, 10, false);
+}
+await eda.pcb_PrimitivePour.rebuildAllCopperRegions();
+// The autoroute engine reads its board model from the saved document, not from
+// unsaved canvas primitives: persist the regions/pours (and let the editor
+// settle) so the upcoming job actually treats them as obstacles.
+await eda.pcb_Document.save();
+await new Promise(r => eda.sys_Timer.setTimeoutTimer('ark', 1500, r));
 const OPT = (typeof EPCB_AutoRoutingOptimization !== 'undefined')
   ? EPCB_AutoRoutingOptimization.ULTRA_FAST : 2;
 const REMOVE = (typeof EPCB_AutoRoutingExistingPrimitiveMode !== 'undefined')
@@ -337,11 +376,11 @@ const job = await eda.pcb_Document.startAutoRouting({
   optimization: OPT,
   existingPrimitiveMode: REMOVE,
   engineConfig: {
-    // Prefer top-layer signal routing so the bottom pour stays continuous.
+    // Route on the top layer so the bottom GND pour stays continuous.
     layers: JOB.layers,
     classes: JOB.classes,
-    // GND is poured, never traced.
-    skipNets: ['GND'],
+    // GND is in the PWR class so the engine also routes it (32 mil); it is
+    // not skipped here. Only the Python router (router.py) skips GND.
     pours: JOB.pours
   }
 });
@@ -360,12 +399,6 @@ if (state !== 'completed' && state !== 'failed' && state !== 'canceled') {
   try { await eda.pcb_Document.cancelAutoJob(job.jobId); } catch (e) {}
   state = 'timeout';
 }
-__GND_VIAS__
-const o = JOB.outline;
-const poly = o.shape === 'circle'
-  ? eda.pcb_MathPolygon.createPolygon(['CIRCLE', 0, 0, o.radius_mil])
-  : eda.pcb_MathPolygon.createPolygon(['R', -o.width_mil / 2, o.height_mil / 2,
-                                      o.width_mil, o.height_mil, 0, 0]);
 // The job may already have written the declared pours; never duplicate them.
 const existing = await eda.pcb_PrimitivePour.getAll();
 const have = new Set((existing || []).map(p => p.getState_Layer() + ':' + p.getState_Net()));
@@ -390,7 +423,7 @@ for (let i = 0; i < 50 && moreRats; i++) {
   ratCursor = (page && page.nextCursor) || null;
 }
 return { jobId: job && job.jobId, state, error: jobError,
-         rats: allRats.map(r => r.net) };
+         rats: allRats.map(r => r.net), errors: res.errors };
 """
 
 
@@ -411,23 +444,26 @@ def emit_routes_js(route_result, board_doc: dict, pour: bool = True) -> str:
     job = {"outline": _outline_job(board_doc), "pour": pour,
            "tracks": [t.__dict__ for t in route_result.tracks],
            "vias": [v.__dict__ for v in route_result.vias]}
-    js = ROUTES_TEMPLATE.replace("__JOB__",
-                                 json.dumps(job, ensure_ascii=False))
-    return js.replace("__GND_VIAS__", GND_PAD_VIAS if pour else "")
+    return ROUTES_TEMPLATE.replace("__JOB__",
+                                   json.dumps(job, ensure_ascii=False))
 
 
-def emit_editor_autoroute_js(board_doc: dict) -> str:
+def emit_editor_autoroute_js(board_doc: dict, keepouts=None) -> str:
     # Mirror the router's power-net set so the same nets get the 32 mil class.
+    # GND joins the PWR class so the editor routes it (the Python router is
+    # the only place GND is skipped); pours still assist connectivity.
     nets = list((board_doc.get("nets") or {}).keys())
     power_nets = [n for n in POWER_NETS if n in nets]
+    if "GND" in nets:
+        power_nets.append("GND")
     power = {"name": "PWR", "width": 32, "priority": 20, "nets": power_nets}
     signals = [n for n in nets if n not in POWER_NETS and n != "GND"]
     classes = [power, {"name": "SIG", "width": 10, "priority": 10,
                        "nets": signals}]
     job = {"classes": classes, "outline": _outline_job(board_doc),
            "layers": [{"id": 1, "dir": "V"}],
+           "keepouts": list(keepouts or []),
            "pours": [{"layer": 1, "net": "GND"},
                      {"layer": 2, "net": "GND"}]}
-    js = AUTOROUTE_TEMPLATE.replace("__JOB__",
-                                    json.dumps(job, ensure_ascii=False))
-    return js.replace("__GND_VIAS__", GND_PAD_VIAS)
+    return AUTOROUTE_TEMPLATE.replace(
+        "__JOB__", json.dumps(job, ensure_ascii=False))

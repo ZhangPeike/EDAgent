@@ -39,14 +39,14 @@ Type-C 16P ─ TP4056(500mA, RPROG=2.4k) ─ 电池焊盘 B+/B−
 |---|---|
 | 原理图 ERC | **0 error**（余 5 条良性警告：网格对齐 4 + Type-C 有意悬空 NC 脚 1） |
 | 原理图网表 | 26 器件 / 18 网络 / 71 条引线与设计文档逐项核对一致，无重复线段 |
-| PCB 飞线 | **0 条未布通**（信号网络自动布线 + 手工补线，GND 由双面铺铜连通） |
+| PCB 飞线 | **0 条未布通**（编辑器自动布线：信号与 GND 同布，GND 归入 32mil 电源类；双面 GND 铺铜辅助连通，不使用 GND via-in-pad） |
 | PCB DRC | **几何/间距/板边 0 error**；余 1 条「Netlist Error（Import Changes）」为 headless CLI 下 `importChanges` 空操作的已知限制，见下 |
 | 制造文件 | Gerber(76KB zip)、BOM、坐标、STEP 均成功导出并归档 |
 | BOM 在线核验 | 19 个料号逐条经 `LIB_Device` 在线接口核验（18 个唯一 C 号，TP1/TP2 共用） |
 
 ### 已知限制
 
-- **Netlist Error**：PCB 组件由 Canvas API 手工创建（headless 下 `importChanges` 返回 true 但无动作），DRC 的「原理图↔PCB 网表比对」因此保留 1 条提示。几何类校验已全绿，网表本身经独立核对与原理图一致。
+- **Netlist Error**：PCB 组件由 Canvas API 手工创建（headless 下 `importChanges` 返回 true 但无动作），DRC 的「原理图↔PCB 网表比对」因此保留 1 条提示。几何/间距/板边校验已全绿；网表本身由 PCB pad-net 比对独立核验，与原理图一致。这是已知限制，不视为完整 DRC 0-error 通过。
 - **3D 截图**：headless 会话无 WebGL，`openPcb3DPreview` 渲染图不可取；3D 证据以 STEP 文件为准。
 - **Type-C 外观外伸**：连接器焊盘在板内，塑胶本体外伸于圆周外，插线时正常受力。
 

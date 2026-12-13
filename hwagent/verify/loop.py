@@ -234,6 +234,7 @@ _EDA_UNVERIFIED_LABELS = {
     "eda_erc": "ERC (嘉立创EDA)",
     "eda_drc": "DRC (嘉立创EDA)",
     "eda_dfm": "DFM (嘉立创EDA)",
+    "eda_netlist_error": "Netlist Error（headless importChanges 已知限制）",
     "eda_netlist_compare": "网表比对",
     "eda_ratlines": "未布通飞线",
 }

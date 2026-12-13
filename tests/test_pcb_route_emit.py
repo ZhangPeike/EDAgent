@@ -83,6 +83,73 @@ def test_emit_editor_autoroute_js():
     assert "getRatlines" in js
 
 
+def test_autoroute_classes_put_gnd_in_pwr():
+    """GND must be a PWR-class member (32 mil) but still skipped by the router."""
+    board = _board()
+    js = emit_editor_autoroute_js(board)
+    job = _job(js)
+    classes = {c["name"]: c for c in job["classes"]}
+    assert "GND" in classes["PWR"]["nets"]
+    assert "GND" not in classes["SIG"]["nets"]
+    assert classes["PWR"]["width"] == 32
+    present = [n for n in ("+5V", "VBUS", "VCC", "SYS", "BATT")
+               if n in board["nets"]]
+    for net in present:
+        assert net in classes["PWR"]["nets"]
+    # The editor routes GND with the PWR class; only the Python router skips it.
+    assert "skipNets" not in js
+
+
+def test_autoroute_emits_nowires_keepouts():
+    board = _board()
+    js = emit_editor_autoroute_js(
+        board, [{"ref": "J1", "x0": -525.8, "x1": -195.3,
+                 "y0": -85.4, "y1": 85.4}])
+    job = _job(js)
+    assert job["keepouts"] == [{"ref": "J1", "x0": -525.8, "x1": -195.3,
+                                "y0": -85.4, "y1": 85.4}]
+    assert "pcb_PrimitiveRegion.create" in js
+    assert "[5], 'HWAGENT-NOWIRES-'" in js
+    assert "pcb_PrimitiveRegion.getAll" in js   # stale regions are cleared
+
+
+def test_usb_keepouts_computed_from_returned_pads():
+    from hwagent.pcbgen.writer import _usb_keepouts
+
+    board = {"instances": {"J1": {"package": "USB-C-SMD"},
+                           "U1": {"package": "SOIC-8"}}}
+    pads = [
+        {"ref": "J1", "x": -530.8, "y": 97.4},
+        {"ref": "J1", "x": -190.3, "y": 97.4},
+        {"ref": "J1", "x": -530.8, "y": -97.4},
+        {"ref": "J1", "x": -190.3, "y": -97.4},
+        {"ref": "U1", "x": 0, "y": 0},
+    ]
+    out = _usb_keepouts(board, pads)
+    assert len(out) == 1
+    assert out[0]["ref"] == "J1"
+    assert out[0]["x0"] == pytest.approx(-525.8)
+    assert out[0]["x1"] == pytest.approx(-195.3)
+    assert out[0]["y0"] == pytest.approx(-85.4)
+    assert out[0]["y1"] == pytest.approx(85.4)
+    # Non-USB parts never produce a keepout, even without a USB instance.
+    assert _usb_keepouts({"instances": {"U1": {"package": "SOIC-8"}}}, pads) == []
+
+
+def test_no_gnd_via_in_pad_remains():
+    """GND connectivity comes from pours, never from via-in-pad primitives."""
+    import hwagent.pcbgen.emit as emit
+
+    assert not hasattr(emit, "GND_PAD_VIAS")
+    board = _board()
+    own = emit_routes_js(
+        RouteResult(tracks=[Track("CAP", 1, 0, 0, 10, 0, 10)]), board)
+    auto = emit_editor_autoroute_js(board)
+    for js in (own, auto):
+        assert "pcb_PrimitiveVia.create('GND'" not in js
+        assert "__GND_VIAS__" not in js
+
+
 def test_route_and_emit_fallback_reports_leftover_rats(monkeypatch):
     """A fallback that still leaves ratlines must surface them in ``unrouted``."""
     from hwagent.pcbgen import writer as w

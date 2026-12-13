@@ -87,6 +87,49 @@ def test_netlist_spurious_copper_and_unknown_ref_fail():
     assert "U1" in text and "U2" in text
 
 
+def test_netlist_error_alone_is_known_and_drc_passes():
+    """The headless importChanges no-op surfaces as unverified, not a DRC fail."""
+    board = {"instances": {"U1": {}}, "nets": {"GND": ["U1.1"]}}
+    raw = _raw_for(
+        board, drc_ok=False, drc_count=1,
+        drc_details=[{"group": "Netlist Error", "type": "NETLIST",
+                      "net": None}])
+    checks = {c.name: c for c in run_eda_checks(Fake(raw), Eda(), board)}
+    assert checks["eda_drc"].status() == "pass"
+    assert checks["eda_netlist_error"].status() == "unverified"
+    drc_details = checks["eda_drc"].details
+    known = [d for d in drc_details
+             if isinstance(d, dict) and "known_headless_netlist_error" in d]
+    assert known and known[0]["known_headless_netlist_error"] == 1
+    assert "importChanges" in known[0]["note"]
+    # The separate check is never counted as a pass.
+    assert checks["eda_netlist_error"].status() == "unverified"
+
+
+def test_clearance_error_fails_drc():
+    board = {"instances": {"U1": {}}, "nets": {"GND": ["U1.1"]}}
+    raw = _raw_for(
+        board, drc_ok=False, drc_count=1,
+        drc_details=[{"group": "Clearance", "type": "TRACK",
+                      "net": "+5V"}])
+    checks = {c.name: c for c in run_eda_checks(Fake(raw), Eda(), board)}
+    assert checks["eda_drc"].status() == "fail"
+    assert "eda_netlist_error" not in checks
+
+
+def test_drc_groups_summary_uncaps_netlist_count():
+    """Netlist errors beyond the detail cap are still reported via drc_groups."""
+    board = {"instances": {}, "nets": {}}
+    raw = _raw_for(board, drc_ok=False, drc_count=60,
+                   drc_details=[{"group": "Netlist Error", "type": "N"}],
+                   drc_groups={"Netlist Error": 60})
+    checks = {c.name: c for c in run_eda_checks(Fake(raw), Eda(), board)}
+    assert checks["eda_drc"].status() == "pass"
+    known = next(d for d in checks["eda_netlist_error"].details
+                 if isinstance(d, dict) and "known_headless_netlist_error" in d)
+    assert known["known_headless_netlist_error"] == 60
+
+
 def test_dfm_without_wellformed_verdict_is_unverified():
     raw = _raw_for({"instances": {}, "nets": {}})
     del raw["dfm_ok"]              # e.g. checkDfm returned {} / an exception

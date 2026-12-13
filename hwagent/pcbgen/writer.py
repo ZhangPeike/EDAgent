@@ -171,6 +171,41 @@ def _net_members(netlist: dict) -> dict:
     return netlist if isinstance(netlist, dict) else {}
 
 
+def _usb_keepouts(board_doc: dict, pads: list[dict]) -> list[dict]:
+    """NO_WIRES rectangles over USB-C bodies, in board mil coordinates.
+
+    The editor router may otherwise run traces under the connector, which is a
+    clearance hazard. For every instance whose package names a USB part, bound
+    its pads and inset: 5 mil on x, 12 mil on y. The y inset keeps the top pad
+    row (e.g. J1 y=97.4) outside the region while still covering the body.
+    """
+    instances = board_doc.get("instances") or {}
+    usb_refs = {ref for ref, inst in instances.items()
+                if "usb" in str((inst or {}).get("package") or "").lower()}
+    if not usb_refs:
+        return []
+    points: dict[str, list[tuple[float, float]]] = {}
+    for pad in pads or []:
+        ref = pad.get("ref")
+        if ref not in usb_refs:
+            continue
+        try:
+            points.setdefault(ref, []).append(
+                (float(pad["x"]), float(pad["y"])))
+        except (KeyError, TypeError, ValueError):
+            continue
+    keepouts: list[dict] = []
+    for ref in sorted(points):
+        xs = [p[0] for p in points[ref]]
+        ys = [p[1] for p in points[ref]]
+        x0, x1 = min(xs) + 5, max(xs) - 5
+        y0, y1 = min(ys) + 12, max(ys) - 12
+        if x1 > x0 and y1 > y0:
+            keepouts.append({"ref": ref, "x0": x0, "x1": x1,
+                             "y0": y0, "y1": y1})
+    return keepouts
+
+
 def route_and_emit(adapter, eda, board_doc: dict, pads: list[dict],
                    netlist: dict, allow_editor_fallback: bool = True) -> dict:
     pinfos = [PadInfo(p["ref"], p["pin"], p["x"], p["y"], p["w"], p["h"],
@@ -181,8 +216,15 @@ def route_and_emit(adapter, eda, board_doc: dict, pads: list[dict],
     rats: list[str] = []
     used_fallback = False
     if result.unrouted and allow_editor_fallback:
-        out = adapter.invoke(eda.session, emit_editor_autoroute_js(board_doc),
-                             timeout_ms=300_000)
+        keepouts = _usb_keepouts(board_doc, pads)
+        out = adapter.invoke(
+            eda.session, emit_editor_autoroute_js(board_doc, keepouts),
+            timeout_ms=300_000)
+        # A keepout that failed to create would leave the connector
+        # unprotected, so the fallback must fail closed rather than route on.
+        if out.get("errors"):
+            raise EdaError("USB 禁布区创建失败: "
+                           + "; ".join(str(e) for e in out["errors"][:5]))
         # The fallback is an asynchronous editor job. A job that failed or
         # never reached ``completed`` wrote no geometry, so ratlines are the
         # only copper truth: fail instead of shipping an unrouted board.

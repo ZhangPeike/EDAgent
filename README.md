@@ -43,11 +43,11 @@ hwagent restore projects/blink1 --to projects/blink1/checkpoints/<快照目录>
 
 ## 案例 1：555 呼吸灯板
 
-本节“ERC 0 error / DRC 0 error”指已归档的人工 EDA 工程 `examples/555-breathing-led/`，而非 Slice 2A 离线核心（后者将编辑器检查报告为未验证）。
+本节 DRC 结果指已归档的 EDA 工程 `examples/555-breathing-led/`，而非 Slice 2A 离线核心（后者将编辑器检查报告为未验证）：几何/间距/板边 0 error，另余 1 条 headless `importChanges` 空操作导致的已知 `Netlist Error`，并非完整 DRC 0-error 通过。
 
 - 输入（一句需求）：「做一块锂电池供电的 555 呼吸灯板，要能 Type-C 充电」
-- 产出：26 器件 / 18 网络原理图（ERC 0 error），Ø45mm 圆形 2 层 PCB（0 飞线、几何 DRC 0 error），
-  Gerber + BOM（19 个 C 号全部在线核验）+ 坐标 + STEP 已归档
+- 产出：26 器件 / 18 网络原理图（ERC 0 error），Ø45mm 圆形 2 层 PCB（0 飞线、几何/间距 DRC 0 error、
+  1 条已知 Netlist Error 由 PCB pad-net 比对独立核验），Gerber + BOM（19 个 C 号全部在线核验）+ 坐标 + STEP 已归档
 - 详见 [examples/555-breathing-led/README.md](examples/555-breathing-led/README.md)
 
 ## 环境要求

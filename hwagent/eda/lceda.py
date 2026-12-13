@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from .base import EdaAdapter, EdaError
+from .base import EdaError
 
 
 def _clean_env() -> dict:
@@ -54,8 +54,9 @@ class LcedaAdapter:
             raise EdaError(f"CLI 超时: {' '.join(args[:3])}") from e
         return p.returncode, p.stdout, p.stderr
 
-    def _run(self, args, timeout=None):
-        rc, out, err = self._runner(args, timeout or self.timeout, _clean_env())
+    def _run(self, args, timeout_ms=None):
+        seconds = (timeout_ms if timeout_ms is not None else self.timeout) / 1000.0
+        rc, out, err = self._runner(args, seconds, _clean_env())
         try:
             env = _parse_envelope(out)
         except EdaError:
@@ -68,18 +69,27 @@ class LcedaAdapter:
         return env.get("value")
 
     def open(self, eprj3: str | Path) -> str:
-        v = self._run([self.binary, "open", "--path", str(eprj3),
+        path = Path(eprj3)
+        if not path.is_file() or path.suffix != ".eprj3":
+            raise EdaError(f"需要 .eprj3 文件: {path}")
+        v = self._run([self.binary, "open", "--path", str(path),
                        "--headless", "true"])
-        return v["sessionId"]
+        return self._session_of(v)
 
     def open_bare(self) -> str:
         v = self._run([self.binary, "open", "--headless", "true"])
+        return self._session_of(v)
+
+    @staticmethod
+    def _session_of(v) -> str:
+        if not isinstance(v, dict) or not v.get("sessionId"):
+            raise EdaError(f"CLI 信封缺少 sessionId: {v!r}")
         return v["sessionId"]
 
     def close(self, session: str) -> None:
         try:
             self._run([self.binary, "session", "close", session])
-        except EdaError:
+        except Exception:
             pass
 
     def invoke(self, session: str, js: str, timeout_ms: int = 120_000):
@@ -90,7 +100,7 @@ class LcedaAdapter:
             return self._run(
                 [self.binary, "invoke", "--session", session,
                  "--code-file", path, "--timeout", str(timeout_ms)],
-                timeout=max(30, timeout_ms / 1000 + 15))
+                timeout_ms=timeout_ms + 15_000)
         finally:
             try:
                 os.unlink(path)

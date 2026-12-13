@@ -1,9 +1,8 @@
 import json
-import os
 
 import pytest
 
-from hwagent.eda.base import EdaCheckResult
+from hwagent.eda.base import EdaCheckResult, EdaError
 from hwagent.eda.lceda import LcedaAdapter, _parse_envelope
 
 
@@ -42,13 +41,24 @@ def test_invoke_uses_code_file_and_returns_value(tmp_path):
     assert "--code-file" in args and "--session" in args
 
 
+def test_runner_receives_timeout_in_seconds(tmp_path):
+    f = tmp_path / "x.eprj3"
+    f.write_text("{}")
+    runner = FakeRunner([{"sessionId": "s1"}, {"ok": True}])
+    a = LcedaAdapter(runner=runner)  # default 120_000 ms
+    a.open(f)
+    assert runner.calls[0][1] == 120.0
+    a.invoke("s1", "return 1;", timeout_ms=120_000)
+    assert runner.calls[1][1] == 135.0
+
+
 def test_invoke_maps_error_envelope():
     def runner(args, timeout, env):
         return 0, json.dumps({"ok": False, "error": {"code": "INVALID_ARGS",
                                                      "message": "bad"}}), ""
 
     a = LcedaAdapter(runner=runner)
-    with pytest.raises(Exception) as e:
+    with pytest.raises(EdaError) as e:
         a.invoke("s1", "return 1;")
     assert "INVALID_ARGS" in str(e.value)
 

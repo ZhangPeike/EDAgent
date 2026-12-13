@@ -11,7 +11,7 @@ if (!schs || !schs.length) throw new Error('工程内没有原理图');
 const sch = schs[0];
 const page = (sch.page && sch.page[0]) || {};
 const identity = { projectId, schematicName: sch.name, pageName: page.name };
-const res = { placed: [], stubs: 0, labels: 0, flags: 0, nc: 0,
+const res = { placed: [], placed_ok: 0, stubs: 0, labels: 0, flags: 0, nc: 0,
               errors: [], map: [], erc: false, erc_rules: [] };
 const primIds = {};
 for (const p of JOB.parts) {
@@ -20,7 +20,7 @@ for (const p of JOB.parts) {
     x: p.x, y: p.y, designator: p.designator, rotation: p.rotation
   });
   res.placed.push({ ref: p.ref, ok: r.ok, code: r.ok ? undefined : r.error.code });
-  if (r.ok) primIds[p.ref] = r.value.primitiveId;
+  if (r.ok) { primIds[p.ref] = r.value.primitiveId; res.placed_ok++; }
   else res.errors.push('add ' + p.ref + ': ' + r.error.code);
 }
 await eda.sch_SourceDocument.waitForPersistReady({ projectId }).catch(() => {});
@@ -37,19 +37,29 @@ const snapOut = (v, d) => d > 0 ? Math.ceil(v / GRID) * GRID
                                : Math.floor(v / GRID) * GRID;
 const sideSeq = {};
 const done = new Set();
+const coordNet = {};
 const usedPins = new Set();
 const dirOf = { left: [-1, 0], right: [1, 0], top: [0, 1], bottom: [0, -1] };
 for (const net of Object.keys(JOB.nets)) {
   for (const member of JOB.nets[net]) {
+    if (done.has(member)) continue;
+    done.add(member);
     usedPins.add(member);
     const dot = member.indexOf('.');
     const ref = member.slice(0, dot), pin = member.slice(dot + 1);
     const list = pinByDes[ref] || [];
     const g = list.find(x => String(x.pinNumber) === String(pin));
     if (!g) { res.errors.push('noPin ' + member); continue; }
-    const key = ref + '@' + Math.round(g.x) + ',' + Math.round(g.y);
-    if (done.has(key)) continue;
-    done.add(key);
+    // Two different nets that resolve to the same anchor must not be merged
+    // into one label; report the overlap instead of silently dropping one.
+    const coord = Math.round(g.x) + ',' + Math.round(g.y);
+    if (coordNet[coord] !== undefined) {
+      if (coordNet[coord] !== net) {
+        res.errors.push('net overlap ' + coord + ' ' + coordNet[coord] + '/' + net);
+      }
+      continue;
+    }
+    coordNet[coord] = net;
     const [dx, dy] = dirOf[g.side] || [1, 0];
     const sk = ref + ':' + g.side;
     let len = 20;
@@ -77,32 +87,40 @@ for (const net of Object.keys(JOB.nets)) {
     res.stubs++;
     const entry = { ref, pin, net, componentId: primIds[ref],
                     wireId: (w.value || {}).primitiveId };
+    let termOk = false;
     if (net === 'GND' && dy === -1) {
       const f = await eda.sch_SourcePrimitiveComponent.addNetFlag({
         ...identity, type: 'Ground', net, x: ex, y: ey });
-      if (f.ok) { res.flags++; entry.flagId = (f.value || {}).primitiveId; }
-      else res.errors.push('flag ' + member + ': ' + f.error.code);
+      if (f.ok) {
+        res.flags++; entry.flagId = (f.value || {}).primitiveId; termOk = true;
+      } else res.errors.push('flag ' + member + ': ' + f.error.code);
     } else if (net === '+5V' && dy === 1) {
       const f = await eda.sch_SourcePrimitiveComponent.addNetFlag({
         ...identity, type: 'Power', net, x: ex, y: ey });
-      if (f.ok) { res.flags++; entry.flagId = (f.value || {}).primitiveId; }
-      else res.errors.push('flag ' + member + ': ' + f.error.code);
+      if (f.ok) {
+        res.flags++; entry.flagId = (f.value || {}).primitiveId; termOk = true;
+      } else res.errors.push('flag ' + member + ': ' + f.error.code);
     } else {
       const l = await eda.sch_SourcePrimitiveAttribute.addNetLabel({
         ...identity, net, x: ex, y: ey });
-      if (l.ok) { res.labels++; entry.labelId = (l.value || {}).primitiveId; }
-      else res.errors.push('label ' + member + ': ' + l.error.code);
+      if (l.ok) {
+        res.labels++; entry.labelId = (l.value || {}).primitiveId; termOk = true;
+      } else res.errors.push('label ' + member + ': ' + l.error.code);
     }
-    res.map.push(entry);
+    // Only record a map entry when its terminating label/flag exists.
+    if (termOk) res.map.push(entry);
   }
 }
+// Only the caller-provided NC set is applied. Pins that are neither netted
+// nor listed as NC stay unconnected and are reported as errors so the writer
+// fails closed instead of masking missing netlist members with derived NCs.
 const ncSet = new Set(JOB.nc || []);
-// Any placed pin absent from every net is intentionally unused: mark it NC
-// so ERC's CHECKFLOATPIN does not fail the gate.
 for (const p of JOB.parts) {
   for (const g of (pinByDes[p.ref] || [])) {
     const member = p.ref + '.' + g.pinNumber;
-    if (!usedPins.has(member)) ncSet.add(member);
+    if (!usedPins.has(member) && !ncSet.has(member)) {
+      res.errors.push('unconnected ' + member);
+    }
   }
 }
 for (const member of ncSet) {

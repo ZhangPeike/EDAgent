@@ -1,6 +1,8 @@
 """Place symbols on a deterministic grid; connectivity is drawn as stubs + labels."""
 from __future__ import annotations
 
+from ..eda.base import EdaError
+
 KIND_ORDER = {"connector": 0, "ic": 1, "mosfet": 2, "switch": 3,
               "resistor": 4, "cap": 5, "led": 6, "testpoint": 7}
 
@@ -33,7 +35,8 @@ def layout_schematic(board_doc: dict, runtime_parts) -> dict:
             try:
                 rp = runtime_parts[lcsc]
             except (KeyError, TypeError):
-                rp = None
+                raise EdaError(
+                    f"{ref}: 运行时料号库缺少 LCSC {lcsc}，无法放置符号") from None
         lib = _field(rp, "library_uuid") or ""
         sym = _field(rp, "symbol_name") or inst.get("value") or ref
         parts.append({

@@ -7,8 +7,10 @@ from dataclasses import dataclass
 from .base import EdaError
 
 # ``getByLcscIds`` returns a device summary whose ``symbolName`` is commonly
-# empty; the device ``name`` is what ``sch_SourcePrimitiveComponent.add``
-# resolves against (libraryUuid + device name), so it is the placement name.
+# empty in this editor, so ``symbol_name`` deliberately falls back to the
+# device ``name`` (see the assignment below). That name is what
+# ``sch_SourcePrimitiveComponent.add`` resolves against together with
+# ``libraryUuid``, so it is the placement name.
 RESOLVE_JS = r"""
 const ids = __IDS__;
 const out = {};
@@ -69,6 +71,10 @@ class RuntimePart:
     align_y: float = 0.0
 
 
+_REQUIRED = ("library_uuid", "symbol_name", "symbol_uuid",
+             "footprint_uuid", "device_uuid")
+
+
 def resolve_parts(adapter, session: str, lcscs: list[str]) -> dict[str, RuntimePart]:
     ids = sorted(set(lcscs))
     raw = adapter.invoke(session, RESOLVE_JS.replace("__IDS__", json.dumps(ids)),
@@ -78,7 +84,22 @@ def resolve_parts(adapter, session: str, lcscs: list[str]) -> dict[str, RuntimeP
     out: dict[str, RuntimePart] = {}
     for lcsc in ids:
         d = raw.get(lcsc)
-        if not d or not d.get("library_uuid") or not d.get("symbol_name"):
+        if not isinstance(d, dict):
             raise EdaError(f"{lcsc}: 在线库未找到可放置的符号")
-        out[lcsc] = RuntimePart(**d)
+        missing = [k for k in _REQUIRED if not d.get(k)]
+        if missing:
+            raise EdaError(
+                f"{lcsc}: 在线库缺少必要字段 {', '.join(missing)}")
+        out[lcsc] = RuntimePart(
+            lcsc=lcsc,
+            mpn=d.get("mpn") or "",
+            library_uuid=d["library_uuid"],
+            symbol_name=d["symbol_name"],
+            symbol_uuid=d["symbol_uuid"],
+            footprint_name=d.get("footprint_name") or "",
+            footprint_uuid=d["footprint_uuid"],
+            device_uuid=d["device_uuid"],
+            align_x=float(d.get("align_x") or 0.0),
+            align_y=float(d.get("align_y") or 0.0),
+        )
     return out

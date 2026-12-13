@@ -41,7 +41,6 @@ def test_layout_is_deterministic():
 def test_emit_contains_parts_and_nets():
     spec = plan("555 呼吸灯")
     design = build_circuit("ne555_blinker_v1", spec)
-    runtime = FakeParts()
     # layout only reads parts used by this board; fake the rest with a generic record
     class AnyParts:
         def __getitem__(self, k):
@@ -57,17 +56,58 @@ def test_emit_contains_parts_and_nets():
     assert '"designator": "U1"' in js or "'designator': 'U1'" in js
 
 
+def test_layout_consumes_runtime_part_for_lcsc():
+    board = {"instances": {"U9": {"kind": "ic", "value": "IGNORED",
+                                  "lcsc": "C7707"}},
+             "nets": {}}
+    job = layout_schematic(board, FakeParts())
+    part = job["parts"][0]
+    assert part["lcsc"] == "C7707"
+    assert part["libraryUuid"] == "LIB"
+    assert part["symbolName"] == "TLC555QDRG4"
+
+
+def test_layout_fails_closed_when_lcsc_has_no_runtime_part():
+    from hwagent.eda.base import EdaError
+
+    board = {"instances": {"U9": {"kind": "ic", "lcsc": "C_MISSING"}},
+             "nets": {}}
+    with pytest.raises(EdaError):
+        layout_schematic(board, FakeParts())
+
+
+def test_unconnected_pin_is_not_masked_as_nc():
+    # A pin that is neither in a net nor in nc_pins must not be added to the
+    # applied NC set; the emitter reports it as an error instead.
+    class AnyParts:
+        def __getitem__(self, k):
+            return {"lcsc": k, "mpn": "X", "library_uuid": "LIB",
+                    "symbol_name": "X", "symbol_uuid": "S", "footprint_name": "0805",
+                    "footprint_uuid": "F", "device_uuid": "D"}
+
+    spec = plan("555 呼吸灯")
+    design = build_circuit("ne555_blinker_v1", spec)
+    # U1.3 exists on the symbol but is deliberately left out of both nets and
+    # nc_pins, so it is the "neither netted nor NC" case.
+    nc = [m for m in design.nc_pins if m != "U1.3"]
+    board = {"instances": design.instances, "nets": design.nets,
+             "nc_pins": nc}
+    job = layout_schematic(board, AnyParts())
+    assert "U1.3" not in {m for members in job["nets"].values() for m in members}
+    assert "U1.3" not in job["nc"]
+    js = emit_js(job)
+    assert json.dumps(nc) in js
+    assert "ncSet.add(member)" not in js
+    assert "'unconnected ' + member" in js
+
+
 @pytest.mark.skipif(shutil.which("lceda-pro") is None,
                     reason="嘉立创EDA CLI 未安装")
 def test_write_schematic_live(tmp_path):
-    from hwagent.config import Config
     from hwagent.eda.lceda import LcedaAdapter
     from hwagent.eda.parts import resolve_parts
     from hwagent.eda.project import scaffold
     from hwagent.parts.catalog import Catalog
-
-    class Cfg(Config):
-        pass
 
     adapter = LcedaAdapter()
     eda = scaffold(adapter, tmp_path, "hwagent-sch-live")
@@ -80,7 +120,8 @@ def test_write_schematic_live(tmp_path):
         lcsc_by_ref = {p.ref: catalog.get(p.key)["lcsc"] for p in design.parts}
         board = {"instances": {ref: {**inst, "lcsc": lcsc_by_ref[ref]}
                                for ref, inst in design.instances.items()},
-                 "nets": design.nets}
+                 "nets": design.nets,
+                 "nc_pins": design.nc_pins}
         runtime = resolve_parts(adapter, eda.session,
                                 [i["lcsc"] for i in board["instances"].values()])
         out = __import__("hwagent.schgen.writer", fromlist=["write_schematic"]).write_schematic(

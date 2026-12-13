@@ -5,21 +5,32 @@ The timer node must not draw DC current; the MOSFET gate is the only load.
 """
 from __future__ import annotations
 
-import math
-
+from ..errors import UnsupportedRequest
 from ..tools import calc
-from .base import CircuitDesign, PartReq, snap_e24
+from .base import CircuitDesign, PartReq
+
+# Verified timing parts. These are the only values the catalog holds, so the
+# design value and the BOM part number can never disagree.
+RA_OHM = 100_000.0
+RB_OHM = 1_500_000.0
+CT_CHOICES = (100e-9, 1e-6)
+MAX_REL_ERROR = 0.15
 
 
 def choose_timer(period_s: float) -> tuple[float, float, float]:
-    ra = 100_000.0
-    for ct in (100e-9, 1e-6, 10e-6):
-        rb = (period_s / (calc.LN2 * ct) - ra) / 2.0
-        if 10_000 <= rb <= 10_000_000:
-            return ra, snap_e24(rb), ct
-    ct = 1e-6
-    rb = (period_s / (calc.LN2 * ct) - ra) / 2.0
-    return ra, snap_e24(rb), ct
+    """Closest verified timing network (RA=100k, RB=1.5M, CT=100nF/1uF)."""
+    if period_s <= 0:
+        raise UnsupportedRequest("呼吸周期必须为正数")
+    ct = min(CT_CHOICES,
+             key=lambda c: abs(calc.astable_period(RA_OHM, RB_OHM, c) - period_s))
+    actual = calc.astable_period(RA_OHM, RB_OHM, ct)
+    if abs(actual - period_s) / period_s > MAX_REL_ERROR:
+        raise UnsupportedRequest(
+            "当前 555 模板只支持约 0.18–2.5s 的呼吸周期"
+            "（RA=100k, RB=1.5M, CT=100nF/1uF）；"
+            f"{period_s:g}s 超出该范围。"
+        )
+    return RA_OHM, RB_OHM, ct
 
 
 def _fmt_ohm(v: float) -> str:
@@ -57,7 +68,8 @@ def build_ne555(spec_doc: dict) -> CircuitDesign:
         PartReq("R4", "res_150r_0805", "resistor", _fmt_ohm(r_led), "led_limit"),
         PartReq("R5", "res_5k1_0805", "resistor", _fmt_ohm(r_cc), "cc1_pulldown"),
         PartReq("R6", "res_5k1_0805", "resistor", _fmt_ohm(r_cc), "cc2_pulldown"),
-        PartReq("C1", "cap_1uf_0805", "cap", _fmt_cap(ct), "timer_ct"),
+        PartReq("C1", "cap_1uf_0805" if ct >= 1e-6 else "cap_100nf_0805",
+                "cap", _fmt_cap(ct), "timer_ct"),
         PartReq("C2", "cap_100nf_0805", "cap", _fmt_cap(c_cont), "cont_cap"),
         PartReq("C3", "cap_100nf_0805", "cap", _fmt_cap(c_dec), "decoupling"),
         PartReq("C4", "cap_1uf_0805", "cap", _fmt_cap(c_bulk), "bulk"),
@@ -111,12 +123,15 @@ def build_ne555(spec_doc: dict) -> CircuitDesign:
                          "capacity_ma": 500, "tolerance": "±5%"}]}
     nc_pins = ["U1.3", "J1.A6", "J1.B6", "J1.A7", "J1.B7",
                "J1.A8", "J1.B8"]
+    actual_period = calc.astable_period(ra, rb, ct)
+    deviation_pct = abs(actual_period - period) / period * 100.0
     assumptions = list(spec_doc.get("assumptions") or [])
     assumptions.append({
         "id": f"A{len(assumptions)+1}",
-        "text": f"定时网络取 RA={_fmt_ohm(ra)}, RB={_fmt_ohm(rb)}, CT={_fmt_cap(ct)}",
-        "impact": "E24 取整后周期约 "
-                  f"{calc.astable_period(ra, rb, ct):.3f}s，规则允许 ±10%",
+        "text": f"定时网络取 RA={_fmt_ohm(ra)}, RB={_fmt_ohm(rb)}, CT={_fmt_cap(ct)}；"
+                f"目标 {period:g}s，E24/受控料号近似后 {actual_period:.3f}s"
+                f"（偏差 {deviation_pct:.1f}%）",
+        "impact": "周期由 555 无稳态公式计算，偏差 >10% 时规则检查会报错",
         "needs_user": False,
     })
     return CircuitDesign(

@@ -28,3 +28,15 @@ def test_555_timer_net_has_no_bjt():
     assert d.instances["Q1"]["kind"] == "mosfet"
     assert not any(d.instances[m.split(".")[0]]["kind"] == "bjt"
                    for m in d.nets["CAP"])
+
+
+def test_timer_choice_uses_verified_1m5():
+    ra, rb, ct = choose_timer(2.0)
+    assert ra == 100_000 and rb == 1_500_000 and ct == 1e-6
+
+
+def test_unreachable_period_rejected():
+    import pytest
+    from hwagent.errors import UnsupportedRequest
+    with pytest.raises(UnsupportedRequest):
+        choose_timer(5.0)

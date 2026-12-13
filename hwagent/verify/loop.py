@@ -209,11 +209,10 @@ def _locked_failures(ledger: dict, board: dict) -> list[str]:
         value = c.get("value") or {}
         cid = c.get("id")
         if ctype == "board_outline":
-            # Compare every key the lock states (width/height/shape); a missing
-            # key on the board is a violation, not a silent pass.
-            bad = [k for k in ("width_mm", "height_mm", "shape")
-                   if k in value
-                   and (k not in outline or not _locked_equal(value[k], outline[k]))]
+            # Compare every key the lock states; a missing key on the board is
+            # a violation, not a silent pass.
+            bad = [k for k in value
+                   if k not in outline or not _locked_equal(value[k], outline[k])]
             if bad:
                 failures.append(f"{cid}: board_outline 被修改 ({','.join(bad)}): {outline}")
         elif ctype == "layer_count":

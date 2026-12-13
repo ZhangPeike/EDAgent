@@ -6,12 +6,31 @@ Type-C C165948: A6/B6=D+ A7/B7=D- A5=CC1 B5=CC2 A4B9/B4A9=VBUS
 """
 from __future__ import annotations
 
+from ..errors import UnsupportedRequest
 from .base import CircuitDesign, PartReq
+
+_INDICATORS = ("power", "tx", "rx")
+
+
+def _resolve_indicators(raw) -> list[str]:
+    """None means all three; otherwise a non-empty subset of the known LEDs."""
+    if raw is None:
+        return list(_INDICATORS)
+    if not isinstance(raw, (list, tuple)) or not raw:
+        raise UnsupportedRequest(
+            "指示灯配置 indicators 必须是非空的 power/tx/rx 子集；"
+            f"收到 {raw!r}")
+    unknown = [x for x in raw if x not in _INDICATORS]
+    if unknown:
+        raise UnsupportedRequest(
+            "未知的指示灯类型: " + "、".join(map(str, unknown))
+            + "；仅支持 power、tx、rx")
+    return list(raw)
 
 
 def build_ch340n(spec_doc: dict) -> CircuitDesign:
     params = (spec_doc.get("design") or {}).get("params") or {}
-    indicators = list(params.get("indicators") or ["power", "tx", "rx"])
+    indicators = _resolve_indicators(params.get("indicators"))
     have = set(indicators)
 
     parts = [

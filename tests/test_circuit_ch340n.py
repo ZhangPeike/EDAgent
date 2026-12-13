@@ -1,4 +1,7 @@
+import pytest
+
 from hwagent.circuits import build
+from hwagent.errors import UnsupportedRequest
 from hwagent.planner.rules_fallback import plan
 
 
@@ -36,6 +39,20 @@ def test_ch340n_power_indicator_only_omits_tx_rx_leds():
     assert d.nets["UART_RX"] == ["U1.7", "J2.4"]
     drove = {p["led"] for p in d.peripherals if p.get("kind") == "led_drive"}
     assert drove == {"D1"}
+
+
+def test_ch340n_empty_indicators_rejected():
+    spec = plan("CH340N 转串口")
+    spec["design"]["params"]["indicators"] = []
+    with pytest.raises(UnsupportedRequest, match="indicators"):
+        build("ch340n_usb_uart_v1", spec)
+
+
+def test_ch340n_unknown_indicator_rejected():
+    spec = plan("CH340N 转串口")
+    spec["design"]["params"]["indicators"] = ["foo"]
+    with pytest.raises(UnsupportedRequest, match="foo"):
+        build("ch340n_usb_uart_v1", spec)
 
 
 def test_uart_cross_rule_actually_runs():

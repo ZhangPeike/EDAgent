@@ -76,6 +76,25 @@ def test_orchestrator_uses_llm(monkeypatch):
     assert outcome.audit[0]["event"] == "llm_accepted"
 
 
+def test_orchestrator_stamps_llm_provenance(monkeypatch):
+    cfg = Config(base_url="http://x", api_key="k")
+    doc = json.loads(json.dumps(VALID))
+    doc.pop("provenance", None)
+    monkeypatch.setattr(llm, "_post_json", lambda *a, **k: doc)
+    outcome = plan_mod.plan("555 呼吸灯", cfg)
+    assert outcome.source == "llm"
+    assert outcome.doc["provenance"]["planner"] == "llm"
+
+
+def test_orchestrator_preserves_existing_provenance(monkeypatch):
+    cfg = Config(base_url="http://x", api_key="k")
+    doc = json.loads(json.dumps(VALID))
+    doc["provenance"] = {"trail": "keep"}
+    monkeypatch.setattr(llm, "_post_json", lambda *a, **k: doc)
+    outcome = plan_mod.plan("555 呼吸灯", cfg)
+    assert outcome.doc["provenance"] == {"trail": "keep", "planner": "llm"}
+
+
 def test_no_key_uses_fallback():
     outcome = plan_mod.plan("555 呼吸灯", Config())
     assert outcome.source == "rules_fallback"

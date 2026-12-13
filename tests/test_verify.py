@@ -286,6 +286,23 @@ def test_verify_enforces_locked_outline_shape(tmp_path):
     assert failed and "shape" in failed[0].details[0]
 
 
+def test_verify_checks_every_locked_outline_key(tmp_path):
+    p = _fresh_project(tmp_path)
+    ledger = p.read_doc("constraints")
+    board = p.read_doc("board")
+    for c in ledger["constraints"]:
+        if c["type"] == "board_outline":
+            c["value"]["diameter_mm"] = 25
+    board["board"]["outline"]["diameter_mm"] = 30   # differs from the lock
+    p.write_doc("constraints", ledger)
+    p.write_doc("board", board)
+    result = verify_project(p, [str(RULES)], CAT)
+    assert result.passed is False
+    failed = [c for c in result.checks
+              if c.name == "locked_constraints" and c.status == "fail"]
+    assert failed and "diameter_mm" in failed[0].details[0]
+
+
 def test_unknown_locked_type_fails_closed(tmp_path):
     p = _fresh_project(tmp_path)
     ledger = p.read_doc("constraints")

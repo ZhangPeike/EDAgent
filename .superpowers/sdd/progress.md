@@ -26,3 +26,9 @@ Task 13: complete (commits 891b10a..b2311b7, review Approved; README clarified o
 - `revise` builds D2/R10-R12/SW2/R13 from the catalog instead of hardcoded metadata.
 - Docs/packaging refreshed (pyproject description, plan status, README install note).
 - Full suite: 165 passed (baseline 153).
+
+## Re-review fix wave (Slice 2A, 2026-12-13)
+- `plan()` now stamps `doc["provenance"]["planner"]="llm"` on acceptance (preserving existing keys), so `build_ledger` attributes the real LLM path as `derived` / `LLM 提案（已校验）`. Added orchestration and end-to-end ledger tests.
+- CH340N `indicators`: `None` still means all three; empty list or unknown token now raises `UnsupportedRequest` (no more silent drop/default). Added empty and unknown-token tests.
+- `_locked_failures` for `board_outline` now compares every key in the locked value, not just width/height/shape. Added extra-key (`diameter_mm`) mismatch test.
+- Full suite: 171 passed (baseline 165).

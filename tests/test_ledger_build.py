@@ -91,3 +91,34 @@ def test_llm_provenance_marked_derived():
     assert outline["source"] == "derived"
     assert outline["origin"] == "LLM 提案（已校验）"
     assert _constraint(doc, "layer_count")["origin"] == "LLM 提案（已校验）"
+
+
+def test_accepted_llm_proposal_marks_outline_derived(monkeypatch):
+    """End-to-end: the orchestrator stamps provenance that build_ledger reads."""
+    from hwagent.config import Config
+    from hwagent.planner import llm
+    from hwagent.planner import plan as plan_mod
+
+    proposal = {
+        "schema_version": 1,
+        "kind": "spec",
+        "spec": {
+            "input": {"vin_nominal_v": 5.0, "source": "USB"},
+            "loads": [{"name": "LED", "current_ma": 20}],
+            "interfaces": [{"kind": "usb", "connector": "USB-C"}],
+            "environment": {"temp_c": "0..40"},
+            "dimensions": {"max_mm": [30, 20], "layers": 2},
+            "cost": {"cny_max": 10},
+            "certification": [],
+            "mounting": {},
+            "lifecycle": {"target": "prototype"},
+        },
+        "design": {"circuit": "ne555_blinker_v1", "params": {"period_s": 2.0}},
+    }
+    monkeypatch.setattr(llm, "_post_json", lambda *a, **k: proposal)
+    outcome = plan_mod.plan("555 呼吸灯", Config(base_url="http://x", api_key="k"))
+    assert outcome.source == "llm"
+    assert outcome.doc["provenance"]["planner"] == "llm"
+    outline = _constraint(build_ledger(outcome.doc, {}), "board_outline")
+    assert outline["source"] == "derived"
+    assert "LLM" in outline["origin"]

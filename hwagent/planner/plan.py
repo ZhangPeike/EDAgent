@@ -20,6 +20,8 @@ def plan(prompt: str, cfg: Config, catalog_lcsc=None, rules=None) -> PlanOutcome
     if cfg.llm_enabled:
         try:
             doc = llm.propose(prompt, cfg, catalog_lcsc=catalog_lcsc, rules=rules)
+            # Stamp provenance so build_ledger can attribute accepted values.
+            doc.setdefault("provenance", {})["planner"] = "llm"
             audit.append({"event": "llm_accepted", "model": cfg.model})
             return PlanOutcome(doc=doc, source="llm", audit=audit)
         except Exception as e:  # noqa: BLE001 - degrade, never fabricate

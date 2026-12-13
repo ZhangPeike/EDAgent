@@ -1,13 +1,18 @@
+import json
+import re
 import shutil
 from pathlib import Path
 
 import pytest
 
 from hwagent.circuits import build as build_circuit
+from hwagent.eda.base import EdaError
+from hwagent.errors import DesignError
 from hwagent.netlist import build as build_netlist
 from hwagent.parts.catalog import Catalog
 from hwagent.parts.selector import select
-from hwagent.pcbgen.emit import emit_editor_autoroute_js, emit_routes_js
+from hwagent.pcbgen.emit import (emit_editor_autoroute_js, emit_routes_js,
+                                 _outline_job)
 from hwagent.pcbgen.router import Track, Via, RouteResult
 from hwagent.planner.rules_fallback import plan
 
@@ -22,6 +27,12 @@ def _board():
     return build_netlist(spec, design, sel, CAT).board_doc
 
 
+def _job(js: str) -> dict:
+    match = re.search(r"const JOB = (\{.*?\});\s*\n", js, re.S)
+    assert match, "emit_routes_js did not embed a JOB payload"
+    return json.loads(match.group(1))
+
+
 def test_emit_routes_js():
     board = _board()
     r = RouteResult(tracks=[Track("CAP", 1, 0, 0, 100, 0, 10)],
@@ -30,6 +41,39 @@ def test_emit_routes_js():
     assert "pcb_PrimitiveLine.create" in js
     assert "pcb_PrimitiveVia.create" in js
     assert "pcb_PrimitivePour.create" in js
+
+
+def test_emit_routes_js_payload_contains_every_track_and_via():
+    """Offline coverage of the own-route emission branch: the job JSON must
+    carry every router track/via with all fields the template reads."""
+    board = _board()
+    r = RouteResult(
+        tracks=[Track("CAP", 1, 0.0, 0.0, 100.0, 0.0, 10.0),
+                Track("LED_K", 2, 100.0, 0.0, 100.0, 50.0, 10.0)],
+        vias=[Via("CAP", 100.0, 0.0),
+              Via("LED_K", 100.0, 50.0, hole=14.0, diameter=28.0)])
+    job = _job(emit_routes_js(r, board))
+    assert job["pour"] is True
+    assert job["outline"]["shape"] == "rect"
+    assert job["tracks"] == [
+        {"net": "CAP", "layer": 1, "x1": 0.0, "y1": 0.0,
+         "x2": 100.0, "y2": 0.0, "width": 10.0},
+        {"net": "LED_K", "layer": 2, "x1": 100.0, "y1": 0.0,
+         "x2": 100.0, "y2": 50.0, "width": 10.0},
+    ]
+    assert job["vias"] == [
+        {"net": "CAP", "x": 100.0, "y": 0.0, "hole": 12, "diameter": 24},
+        {"net": "LED_K", "x": 100.0, "y": 50.0, "hole": 14.0, "diameter": 28.0},
+    ]
+
+
+def test_circle_outline_requires_diameter():
+    board = {"board": {"outline": {"shape": "circle"}}}
+    with pytest.raises(DesignError):
+        _outline_job(board)
+    board["board"]["outline"]["diameter_mm"] = 0
+    with pytest.raises(DesignError):
+        _outline_job(board)
 
 
 def test_emit_editor_autoroute_js():
@@ -44,8 +88,11 @@ def test_route_and_emit_fallback_reports_leftover_rats(monkeypatch):
     from hwagent.pcbgen import writer as w
 
     board = _board()
-    monkeypatch.setattr(w, "route",
-                        lambda *a, **k: RouteResult(unrouted=["CAP"]))
+    monkeypatch.setattr(
+        w, "route",
+        lambda *a, **k: RouteResult(
+            tracks=[Track("CAP", 1, 0, 0, 10, 0, 10)],
+            unrouted=["CAP"]))
 
     class FakeAdapter:
         def __init__(self):
@@ -53,7 +100,7 @@ def test_route_and_emit_fallback_reports_leftover_rats(monkeypatch):
 
         def invoke(self, session, js, timeout_ms=0):
             self.calls.append(js)
-            return {"rats": ["CAP"]}
+            return {"state": "completed", "error": None, "rats": ["CAP"]}
 
     class FakeEda:
         session = "s"
@@ -64,7 +111,61 @@ def test_route_and_emit_fallback_reports_leftover_rats(monkeypatch):
     assert out["used_editor_fallback"] is True
     assert out["rats"] == ["CAP"]
     assert out["unrouted"] == ["CAP"]
+    # Own-router geometry was never emitted (REMOVE fallback): final copper
+    # counts are unknown, not the own-router counts.
+    assert out["tracks"] == 0 and out["vias"] == 0
+    assert out["own_tracks"] == 1 and out["own_vias"] == 0
     assert "startAutoRouting" in adapter.calls[0]
+
+
+@pytest.mark.parametrize("reply", [
+    {"state": "failed", "error": "precheck failed", "rats": []},
+    {"state": "timeout", "error": None, "rats": []},
+    {"state": "completed", "error": "pour failed", "rats": []},
+    {},
+])
+def test_route_and_emit_raises_when_autoroute_does_not_complete(
+        monkeypatch, reply):
+    """A failed/timed-out/missing autoroute must not pass on ratlines."""
+    from hwagent.pcbgen import writer as w
+
+    board = _board()
+    monkeypatch.setattr(w, "route",
+                        lambda *a, **k: RouteResult(unrouted=["CAP"]))
+
+    class FakeAdapter:
+        def invoke(self, session, js, timeout_ms=0):
+            return reply
+
+    class FakeEda:
+        session = "s"
+
+    with pytest.raises(EdaError):
+        w.route_and_emit(FakeAdapter(), FakeEda(), board, [], {},
+                         allow_editor_fallback=True)
+
+
+def test_route_and_emit_raises_on_own_route_emission_errors(monkeypatch):
+    """Primitive create failures in the own-route branch must not be hidden."""
+    from hwagent.pcbgen import writer as w
+
+    board = _board()
+    monkeypatch.setattr(
+        w, "route",
+        lambda *a, **k: RouteResult(
+            tracks=[Track("CAP", 1, 0, 0, 10, 0, 10)]))
+
+    class FakeAdapter:
+        def invoke(self, session, js, timeout_ms=0):
+            return {"tracks": 0, "vias": 0,
+                    "errors": ["line CAP"], "rats": []}
+
+    class FakeEda:
+        session = "s"
+
+    with pytest.raises(EdaError):
+        w.route_and_emit(FakeAdapter(), FakeEda(), board, [], {},
+                         allow_editor_fallback=False)
 
 
 def test_route_and_emit_accepts_netlist_doc(monkeypatch):
@@ -93,8 +194,8 @@ def test_route_and_emit_accepts_netlist_doc(monkeypatch):
     out = w.route_and_emit(FakeAdapter(), FakeEda(), built.board_doc, [],
                            built.netlist_doc, allow_editor_fallback=False)
     assert seen["netlist"] == built.board_doc["nets"]
-    assert out == {"tracks": 1, "vias": 0, "rats": [],
-                   "unrouted": [], "used_editor_fallback": False}
+    assert out == {"tracks": 1, "vias": 0, "own_tracks": 1, "own_vias": 0,
+                   "rats": [], "unrouted": [], "used_editor_fallback": False}
 
 
 @pytest.mark.skipif(shutil.which("lceda-pro") is None,
@@ -121,5 +222,11 @@ def test_route_and_emit_live(tmp_path):
         out = route_and_emit(adapter, eda, board, placed["pads"], built.netlist_doc)
         assert out["rats"] == []
         assert out["unrouted"] == []
+        # Own-router counts are always exposed separately; when the editor
+        # fallback ran, the final tracks/vias were not counted by us.
+        assert "own_tracks" in out and "own_vias" in out
+        if out["used_editor_fallback"]:
+            assert out["tracks"] == 0
+            assert out["vias"] == 0
     finally:
         eda.close(adapter)

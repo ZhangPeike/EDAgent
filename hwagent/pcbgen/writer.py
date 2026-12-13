@@ -176,11 +176,22 @@ def route_and_emit(adapter, eda, board_doc: dict, pads: list[dict],
     pinfos = [PadInfo(p["ref"], p["pin"], p["x"], p["y"], p["w"], p["h"],
                       p["net"], p.get("layer", 1)) for p in pads]
     result = route(board_doc, pinfos, _net_members(netlist))
+    own_tracks = len(result.tracks)
+    own_vias = len(result.vias)
     rats: list[str] = []
     used_fallback = False
     if result.unrouted and allow_editor_fallback:
         out = adapter.invoke(eda.session, emit_editor_autoroute_js(board_doc),
                              timeout_ms=300_000)
+        # The fallback is an asynchronous editor job. A job that failed or
+        # never reached ``completed`` wrote no geometry, so ratlines are the
+        # only copper truth: fail instead of shipping an unrouted board.
+        state = out.get("state")
+        error = out.get("error")
+        if error:
+            raise EdaError(f"编辑器自动布线失败: {error}")
+        if state != "completed":
+            raise EdaError(f"编辑器自动布线未完成: state={state}")
         rats = out.get("rats") or []
         used_fallback = True
         result.used_editor_fallback = True
@@ -192,8 +203,20 @@ def route_and_emit(adapter, eda, board_doc: dict, pads: list[dict],
     else:
         out = adapter.invoke(eda.session, emit_routes_js(result, board_doc),
                              timeout_ms=300_000)
+        errors = out.get("errors") or []
+        if errors:
+            raise EdaError("走线写入错误: " + "; ".join(errors[:5]))
         rats = out.get("rats") or []
         result.unrouted = sorted(set(result.unrouted) | set(rats))
-    return {"tracks": len(result.tracks), "vias": len(result.vias),
+    # The editor fallback ran with ``existingPrimitiveMode: REMOVE`` and emits
+    # its own geometry, so the own-router counts are not the final copper.
+    # Report 0/0 unless we actually wrote our own routes, and always expose
+    # the own-router counts separately.
+    if used_fallback:
+        tracks = vias = 0
+    else:
+        tracks, vias = own_tracks, own_vias
+    return {"tracks": tracks, "vias": vias,
+            "own_tracks": own_tracks, "own_vias": own_vias,
             "rats": rats, "unrouted": result.unrouted,
             "used_editor_fallback": used_fallback}

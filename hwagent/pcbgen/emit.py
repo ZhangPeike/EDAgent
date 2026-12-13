@@ -9,6 +9,9 @@ from ..errors import DesignError
 # Board outline is the dedicated outline layer in this editor.
 BOARD_OUTLINE_LAYER = 11
 
+# Router power nets (see ``router._width``); they get the wide trace class.
+POWER_NETS = ("+5V", "VBUS", "VCC", "SYS", "BATT")
+
 TEMPLATE = r"""
 const JOB = __JOB__;
 const pcbs = await eda.dmt_Pcb.getAllPcbsInfo();
@@ -394,8 +397,12 @@ return { jobId: job && job.jobId, state, error: jobError,
 def _outline_job(board_doc: dict) -> dict:
     o = board_doc["board"]["outline"]
     if o.get("shape") == "circle":
-        return {"shape": "circle",
-                "radius_mil": mm_to_mil(o.get("diameter_mm", 45) / 2)}
+        diameter = o.get("diameter_mm")
+        if (isinstance(diameter, bool)
+                or not isinstance(diameter, (int, float))
+                or diameter <= 0):
+            raise DesignError("圆形板框 diameter_mm 缺失或非正")
+        return {"shape": "circle", "radius_mil": mm_to_mil(diameter / 2)}
     return {"shape": "rect", "width_mil": mm_to_mil(o["width_mm"]),
             "height_mil": mm_to_mil(o["height_mm"])}
 
@@ -410,10 +417,11 @@ def emit_routes_js(route_result, board_doc: dict, pour: bool = True) -> str:
 
 
 def emit_editor_autoroute_js(board_doc: dict) -> str:
-    power = {"name": "PWR", "width": 32, "priority": 20,
-             "nets": ["+5V"]}
-    signals = [n for n, members in (board_doc.get("nets") or {}).items()
-               if n not in ("+5V", "GND")]
+    # Mirror the router's power-net set so the same nets get the 32 mil class.
+    nets = list((board_doc.get("nets") or {}).keys())
+    power_nets = [n for n in POWER_NETS if n in nets]
+    power = {"name": "PWR", "width": 32, "priority": 20, "nets": power_nets}
+    signals = [n for n in nets if n not in POWER_NETS and n != "GND"]
     classes = [power, {"name": "SIG", "width": 10, "priority": 10,
                        "nets": signals}]
     job = {"classes": classes, "outline": _outline_job(board_doc),

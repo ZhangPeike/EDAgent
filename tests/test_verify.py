@@ -88,6 +88,31 @@ def test_verify_never_claims_pass_with_locked_violation(tmp_path):
     assert result.complete is False
 
 
+def test_schema_failure_short_circuits_without_raising(tmp_path):
+    p = _fresh_project(tmp_path)
+    req = p.read_doc("requirements")
+    del req["spec"]   # no longer matches the spec schema
+    p.write_doc("requirements", req)
+    result = verify_project(p, [str(RULES)], CAT)
+    assert result.passed is False
+    assert result.rounds == 1
+    assert any(c.name == "schema" and c.status == "fail" for c in result.checks)
+
+
+def test_verify_enforces_locked_layer_count(tmp_path):
+    p = _fresh_project(tmp_path)
+    ledger = p.read_doc("constraints")
+    for c in ledger["constraints"]:
+        if c["id"] == "CONST-LAYER-001":
+            c["value"]["layers"] = 4   # board model still says 2
+    p.write_doc("constraints", ledger)
+    result = verify_project(p, [str(RULES)], CAT)
+    assert result.passed is False
+    failed = [c for c in result.checks
+              if c.name == "locked_constraints" and c.status == "fail"]
+    assert failed and "CONST-LAYER-001" in failed[0].details[0]
+
+
 def test_selection_from_board_roundtrip(tmp_path):
     from hwagent.verify.loop import selection_from_board
     p = _fresh_project(tmp_path)

@@ -38,6 +38,7 @@ class VerifyResult:
     repairs: list[dict]
     metrics: dict
     unverified: list[str]
+    final_selection: Selection | None = None
 
     def to_dict(self) -> dict:
         return {"passed": self.passed, "complete": self.complete,
@@ -112,6 +113,32 @@ def _run_checks(project: Project, rules_paths, catalog: Catalog,
     return checks, findings
 
 
+def _locked_failures(ledger: dict, board: dict) -> list[str]:
+    """Diff every locked constraint against the current board model."""
+    failures: list[str] = []
+    board_model = board.get("board") or {}
+    outline = board_model.get("outline") or {}
+    for c in locked_constraints(ledger):
+        ctype = c.get("type")
+        value = c.get("value") or {}
+        cid = c.get("id")
+        if ctype == "board_outline":
+            if (float(value.get("width_mm")) != float(outline.get("width_mm"))
+                    or float(value.get("height_mm")) != float(outline.get("height_mm"))):
+                failures.append(f"{cid}: board_outline 被修改: {outline}")
+        elif ctype == "layer_count":
+            if int(value.get("layers")) != int(board_model.get("layers")):
+                failures.append(
+                    f"{cid}: layer_count 被修改: {board_model.get('layers')}")
+        elif ctype == "component_selection":
+            ref = value.get("ref")
+            inst = (board.get("instances") or {}).get(ref) or {}
+            if inst.get("lcsc") != value.get("lcsc"):
+                failures.append(
+                    f"{cid}: component_selection 被修改: {ref} -> {inst.get('lcsc')}")
+    return failures
+
+
 def verify_project(project: Project, rules_paths, catalog: Catalog,
                    selection: Selection | None = None,
                    adapter=None, max_rounds: int = 3) -> VerifyResult:
@@ -126,12 +153,18 @@ def verify_project(project: Project, rules_paths, catalog: Catalog,
     for round_no in range(1, max_rounds + 1):
         checks, findings = _run_checks(project, rules_paths, catalog,
                                        selection, adapter)
+        if any(c.name == "schema" and c.status == "fail" for c in checks):
+            # A malformed document invalidates every later read: stop here.
+            return VerifyResult(False, False, round_no, checks, findings,
+                                repairs, {}, unverified, selection)
         board = project.read_doc("board")
         metrics = _metrics(board, selection)
         limit = None
         for c in project.read_doc("constraints").get("constraints", []):
             if c.get("type") == "cost_limit":
                 limit = float((c.get("value") or {}).get("cny"))
+        if limit is None and "cost limit 未配置" not in unverified:
+            unverified.append("cost limit 未配置")
         if limit is not None and metrics["cost_cny"] > limit:
             checks.append(CheckResult("cost", "fail",
                                       [f"{metrics['cost_cny']} > {limit}"]))
@@ -151,15 +184,9 @@ def verify_project(project: Project, rules_paths, catalog: Catalog,
         ledger = project.read_doc("constraints")
         try:
             validate_ledger(ledger)
-            board_outline = (board.get("board") or {}).get("outline") or {}
-            for c in locked_constraints(ledger):
-                if c["type"] == "board_outline":
-                    v = c["value"]
-                    if (float(v.get("width_mm")) != float(board_outline.get("width_mm"))
-                            or float(v.get("height_mm")) != float(board_outline.get("height_mm"))):
-                        checks.append(CheckResult("locked_constraints", "fail",
-                                                  [f"board_outline 被修改: {board_outline}"]))
-                        break
+            failures = _locked_failures(ledger, board)
+            if failures:
+                checks.append(CheckResult("locked_constraints", "fail", failures))
             else:
                 checks.append(CheckResult("locked_constraints", "pass"))
         except Exception as e:  # noqa: BLE001
@@ -168,7 +195,7 @@ def verify_project(project: Project, rules_paths, catalog: Catalog,
         last_checks, last_findings, last_metrics = checks, findings, metrics
         if not any(c.status == "fail" for c in checks):
             return VerifyResult(True, False, round_no, checks, findings,
-                                repairs, metrics, unverified)
+                                repairs, metrics, unverified, selection)
 
         if round_no == max_rounds:
             break
@@ -183,11 +210,19 @@ def verify_project(project: Project, rules_paths, catalog: Catalog,
         if limit is not None and metrics["cost_cny"] > limit:
             new_sel = repair_cost(selection, limit)
             if new_sel is not None:
+                old = selection.parts
+                new = new_sel.parts
+                changes = [{"ref": r,
+                            "old_lcsc": old[r].part["lcsc"],
+                            "new_lcsc": new[r].part["lcsc"]}
+                           for r in new
+                           if r in old and old[r].part["lcsc"] != new[r].part["lcsc"]]
                 selection = new_sel
                 repairs.append({"kind": "swap_part", "round": round_no,
-                                "new_cost": selection.total_cost_cny()})
+                                "changes": changes,
+                                "new_cost": new_sel.total_cost_cny()})
                 continue
         break
 
     return VerifyResult(False, False, round_no, last_checks, last_findings,
-                        repairs, last_metrics, unverified)
+                        repairs, last_metrics, unverified, selection)

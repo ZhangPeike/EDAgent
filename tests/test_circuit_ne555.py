@@ -53,3 +53,19 @@ def test_part_keys_match_values():
     parts = {p.ref: p for p in d.parts}
     assert parts["R2"].key == "res_1m5_0805" and parts["R2"].value == "1.5M"
     assert parts["C1"].key == "cap_1uf_0805" and parts["C1"].value == "1uF"
+
+
+def test_two_point_five_seconds_rejected():
+    import pytest
+    from hwagent.errors import UnsupportedRequest
+    with pytest.raises(UnsupportedRequest):
+        choose_timer(2.5)
+
+
+def test_short_period_uses_100nf_part():
+    doc = plan("555 呼吸灯")
+    doc["design"]["params"]["period_s"] = 0.2
+    d = build("ne555_blinker_v1", doc)
+    parts = {p.ref: p for p in d.parts}
+    assert parts["C1"].key == "cap_100nf_0805"
+    assert parts["C1"].value == "100nF"

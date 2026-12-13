@@ -3,14 +3,20 @@
 - 10 mil grid, 6 mil clearance by default.
 - GND is skipped (handled by pours); other nets get tracks.
 - Each net is routed as a chain: each next pad connects to the existing tree.
-- Rip-up/retry with three deterministic net orders; partial results are
-  reported honestly via RouteResult.unrouted.
+- Clearance is modelled with keep-out halos: every track cell, via and pad
+  claims a Chebyshev halo sized from its half-width plus the clearance, so two
+  routed nets can never share a copper-adjacent grid cell.
+- A board-edge keep-out keeps copper off the outline.
+- Pads route on their own layer; layer changes are only made through vias.
+- Rip-up/retry with three deterministic net orders; partial results and nets
+  that cannot be routed (including netlist nets with <2 pads) are reported
+  honestly via RouteResult.unrouted.
 """
 from __future__ import annotations
 
 import heapq
 from dataclasses import dataclass, field
-from math import ceil
+from math import ceil, floor
 
 from ..eda.base import mm_to_mil
 
@@ -55,14 +61,48 @@ class RouteResult:
     used_editor_fallback: bool = False
 
 
+# Sentinel owner for the board-edge keep-out. No net equals this string, so a
+# cell carrying it is never free (see ``_Grid.free``).
+_EDGE = "\x00EDGE"
+
+
+def _halo(width: float, clearance: float, step: int) -> int:
+    """Chebyshev halo (in cells) needed for a shape of ``width``."""
+    return max(1, ceil((width / 2.0 + clearance) / step))
+
+
 class _Grid:
-    def __init__(self, x0, y0, x1, y1, step=10):
+    def __init__(self, x0, y0, x1, y1, step=10, edge_keepout=0):
         self.step = step
         self.x0, self.y0 = x0, y0
         self.nx = int((x1 - x0) // step) + 1
         self.ny = int((y1 - y0) // step) + 1
+        self.edge_keepout = edge_keepout
         self.owner = {1: [[set() for _ in range(self.ny)] for _ in range(self.nx)],
                       2: [[set() for _ in range(self.ny)] for _ in range(self.nx)]}
+        # Actual copper (track/via cells). Halos only live in ``owner`` so a
+        # forward check can test a net's keep-out against copper, not against
+        # another net's keep-out (which would double-count clearance).
+        self.copper = {1: [[set() for _ in range(self.ny)] for _ in range(self.nx)],
+                       2: [[set() for _ in range(self.ny)] for _ in range(self.nx)]}
+        self._mark_edge_keepout(edge_keepout)
+
+    def _mark_edge_keepout(self, k):
+        if k <= 0:
+            return
+        for layer in (1, 2):
+            for ix in range(self.nx):
+                for iy in range(self.ny):
+                    if ix < k or ix >= self.nx - k or iy < k or iy >= self.ny - k:
+                        self.owner[layer][ix][iy].add(_EDGE)
+
+    def reset(self):
+        for layer in (1, 2):
+            for ix in range(self.nx):
+                for iy in range(self.ny):
+                    self.owner[layer][ix][iy] = set()
+                    self.copper[layer][ix][iy] = set()
+        self._mark_edge_keepout(self.edge_keepout)
 
     def xy(self, ix, iy):
         return self.x0 + ix * self.step, self.y0 + iy * self.step
@@ -77,17 +117,49 @@ class _Grid:
         if not self.inb(ix, iy):
             return False
         s = self.owner[layer][ix][iy]
-        return not s or net in s
+        # Strict: a cell is usable only when it is empty or owned solely by
+        # this net. Cells shared with any other net (or the edge) are blocked.
+        return not s or s == {net}
 
     def claim(self, ix, iy, layer, net):
+        # Reserve an empty cell for ``net``. Never take over a cell already
+        # owned by another net (or the edge): a halo is a keep-out, not a
+        # second owner, and shared cells would be unusable by either net.
+        if not self.inb(ix, iy):
+            return
+        cell = self.owner[layer][ix][iy]
+        if not cell:
+            cell.add(net)
+
+    def claim_halo(self, ix, iy, layer, net, halo):
+        for dx in range(-halo, halo + 1):
+            for dy in range(-halo, halo + 1):
+                self.claim(ix + dx, iy + dy, layer, net)
+
+    def claim_copper(self, ix, iy, layer, net):
         if self.inb(ix, iy):
-            self.owner[layer][ix][iy].add(net)
+            self.copper[layer][ix][iy].add(net)
+
+    def copper_clear(self, ix, iy, layer, net, halo):
+        """True when no other net's copper lies within the halo."""
+        for dx in range(-halo, halo + 1):
+            for dy in range(-halo, halo + 1):
+                jx, jy = ix + dx, iy + dy
+                if not self.inb(jx, jy):
+                    return False
+                c = self.copper[layer][jx][jy]
+                if c and c != {net}:
+                    return False
+        return True
 
     def mark_rect(self, x0, y0, x1, y1, net, layers=(1, 2)):
-        i0, j0 = self.idx(x0, y0)
-        i1, j1 = self.idx(x1, y1)
-        for ix in range(min(i0, i1), max(i0, i1) + 1):
-            for iy in range(min(j0, j1), max(j0, j1) + 1):
+        # Cover every cell whose centre lies inside the rectangle.
+        i0 = ceil((min(x0, x1) - self.x0) / self.step - 1e-9)
+        i1 = floor((max(x0, x1) - self.x0) / self.step + 1e-9)
+        j0 = ceil((min(y0, y1) - self.y0) / self.step - 1e-9)
+        j1 = floor((max(y0, y1) - self.y0) / self.step + 1e-9)
+        for ix in range(i0, i1 + 1):
+            for iy in range(j0, j1 + 1):
                 for layer in layers:
                     self.claim(ix, iy, layer, net)
 
@@ -96,11 +168,21 @@ def _width(net: str) -> float:
     return 32.0 if net in ("+5V", "VBUS", "VCC", "SYS", "BATT") else 10.0
 
 
-def _astar(grid: _Grid, net: str, start, goals):
-    """Dijkstra over ``(ix, iy, layer, dir)``; goals are layer-aware cells."""
+def _pad_layer(pad: PadInfo) -> int:
+    return pad.layer if pad.layer in (1, 2) else 1
+
+
+def _astar(grid: _Grid, net: str, start, start_layer, goals,
+           track_halo, via_halo):
+    """Dijkstra over ``(ix, iy, layer, dir)``; goals are layer-aware cells.
+
+    Two checks enforce clearance without double-counting: ``free`` keeps this
+    net's centreline out of other nets' reserved halos, while ``copper_clear``
+    keeps this net's halo off other nets' committed copper.
+    """
     dirs = ((1, 0), (0, 1), (-1, 0), (0, -1))
     sx, sy = start
-    st0 = (sx, sy, 1, 4)
+    st0 = (sx, sy, start_layer, 4)
     heap = [(0, st0)]
     dist = {st0: 0}
     came = {}
@@ -120,6 +202,8 @@ def _astar(grid: _Grid, net: str, start, goals):
             nx, ny = x + dx, y + dy
             if not grid.free(nx, ny, layer, net):
                 continue
+            if not grid.copper_clear(nx, ny, layer, net, track_halo):
+                continue
             step_cost = 1 + (0 if d in (4, nd) else 1)
             ns = (nx, ny, layer, nd)
             nc = cost + step_cost
@@ -128,7 +212,11 @@ def _astar(grid: _Grid, net: str, start, goals):
                 came[ns] = st
                 heapq.heappush(heap, (nc, ns))
         nl = 3 - layer
-        if grid.free(x, y, nl, net):
+        # A via punches through both layers: its centred cell must be free on
+        # both layers and its copper keep-out must clear both layers' copper.
+        if (grid.free(x, y, nl, net)
+                and grid.copper_clear(x, y, layer, net, via_halo)
+                and grid.copper_clear(x, y, nl, net, via_halo)):
             ns = (x, y, nl, 4)
             nc = cost + 20
             if nc < dist.get(ns, 1e18):
@@ -138,19 +226,30 @@ def _astar(grid: _Grid, net: str, start, goals):
     return None
 
 
-def _path_geometry(grid, path, net, width):
+def _path_geometry(grid, path, net, width, clearance):
     tracks: list[Track] = []
     vias: list[Via] = []
     if not path:
         return tracks, vias
-    grid.claim(path[0][0], path[0][1], path[0][2], net)
+    track_halo = _halo(width, clearance, grid.step)
+    # A via must clear the widest copper it can meet (24 mil via or 32 mil net).
+    via_halo = _halo(max(24.0, 32.0), clearance, grid.step)
+    # Every track cell is copper and reserves its clearance halo on its layer.
+    for x, y, layer in path:
+        grid.claim_copper(x, y, layer, net)
+        grid.claim_halo(x, y, layer, net, track_halo)
     run_start = path[0]
     prev = path[0]
     for cur in path[1:]:
-        grid.claim(cur[0], cur[1], cur[2], net)
         if cur[2] != prev[2]:
             if prev != run_start:
                 tracks.extend(_segments(grid, run_start, prev, net, width))
+            # Via at ``cur`` (same xy as ``prev``): copper on both layers plus
+            # a via-sized keep-out on both layers.
+            grid.claim_copper(cur[0], cur[1], 1, net)
+            grid.claim_copper(cur[0], cur[1], 2, net)
+            grid.claim_halo(cur[0], cur[1], 1, net, via_halo)
+            grid.claim_halo(cur[0], cur[1], 2, net, via_halo)
             x, y = grid.xy(cur[0], cur[1])
             vias.append(Via(net, x, y))
             run_start = cur
@@ -174,36 +273,53 @@ def _segments(grid, a, b, net, width):
     return [Track(net, a[2], x1, y1, x2, y2, width)]
 
 
-def _route_one(grid, net, pads):
+def _route_one(grid, net, pads, clearance):
     width = _width(net)
-    tree: set[tuple[int, int, int]] = set()
+    track_halo = _halo(width, clearance, grid.step)
+    via_halo = _halo(max(24.0, 32.0), clearance, grid.step)
     tracks: list[Track] = []
     vias: list[Via] = []
     first = pads[0]
+    first_layer = _pad_layer(first)
     ix, iy = grid.idx(first.x, first.y)
-    tree.add((ix, iy, 1))
-    grid.claim(ix, iy, 1, net)
+    tree: set[tuple[int, int, int]] = {(ix, iy, first_layer)}
+    grid.claim(ix, iy, first_layer, net)
+    grid.claim_copper(ix, iy, first_layer, net)
     for pad in pads[1:]:
-        goal = grid.idx(pad.x, pad.y)
-        # A pad blocked by another net: try its 4 neighbours.
-        starts = [goal]
-        if not grid.free(goal[0], goal[1], 1, net):
-            starts = [(goal[0] + dx, goal[1] + dy) for dx, dy in
+        layer = _pad_layer(pad)
+        gx, gy = grid.idx(pad.x, pad.y)
+        # A pad blocked by another net: try its 4 neighbours on the same layer.
+        starts = [(gx, gy, layer)]
+        if not grid.free(gx, gy, layer, net):
+            starts = [(gx + dx, gy + dy, layer) for dx, dy in
                       ((1, 0), (-1, 0), (0, 1), (0, -1))]
         path = None
-        for s in starts:
-            if not grid.inb(*s) or not grid.free(s[0], s[1], 1, net):
+        for sx, sy, sl in starts:
+            if not grid.inb(sx, sy) or not grid.free(sx, sy, sl, net):
                 continue
-            path = _astar(grid, net, s, tree)
+            if not grid.copper_clear(sx, sy, sl, net, track_halo):
+                continue
+            path = _astar(grid, net, (sx, sy), sl, tree, track_halo, via_halo)
             if path:
                 break
         if path is None:
             return None
-        t, v = _path_geometry(grid, path, net, width)
+        t, v = _path_geometry(grid, path, net, width, clearance)
         tracks.extend(t)
         vias.extend(v)
-        tree.update((x, y, _) for x, y, _ in path)
+        tree.update((x, y, layer_) for x, y, layer_ in path)
     return tracks, vias
+
+
+def _mark_pads(grid, pads, clearance):
+    for p in pads:
+        if not p.net or p.net == "GND":
+            continue
+        tw = _width(p.net)
+        hx = p.w / 2.0 + clearance + tw / 2.0
+        hy = p.h / 2.0 + clearance + tw / 2.0
+        layers = (p.layer,) if p.layer in (1, 2) else (1, 2)
+        grid.mark_rect(p.x - hx, p.y - hy, p.x + hx, p.y + hy, p.net, layers)
 
 
 def route(board_doc: dict, pads: list[PadInfo], netlist: dict,
@@ -211,20 +327,23 @@ def route(board_doc: dict, pads: list[PadInfo], netlist: dict,
     outline = board_doc["board"]["outline"]
     w = mm_to_mil(outline["width_mm"])
     h = mm_to_mil(outline["height_mm"])
-    grid = _Grid(-w / 2, -h / 2, w / 2, h / 2, step=step)
-    for p in pads:
-        if not p.net or p.net == "GND":
-            continue
-        grid.mark_rect(p.x - p.w / 2 - clearance, p.y - p.h / 2 - clearance,
-                       p.x + p.w / 2 + clearance, p.y + p.h / 2 + clearance,
-                       p.net)
+    # Keep copper at least (widest track / 2 + clearance) off the outline.
+    edge_keepout = _halo(32.0, clearance, step)
+    grid = _Grid(-w / 2, -h / 2, w / 2, h / 2, step=step,
+                 edge_keepout=edge_keepout)
+
     by_net: dict[str, list[PadInfo]] = {}
     for p in pads:
         if p.net and p.net != "GND":
             by_net.setdefault(p.net, []).append(p)
+
+    netlist = netlist or {}
     nets = {n: ps for n, ps in by_net.items() if len(ps) >= 2}
+    # Report netlist nets that cannot be routed instead of silently dropping.
+    missing = sorted(n for n in netlist
+                     if n and n != "GND" and len(by_net.get(n, [])) < 2)
     if not nets:
-        return RouteResult()
+        return RouteResult(unrouted=missing)
 
     orders = [
         sorted(nets, key=lambda n: (-_width(n), len(nets[n]), n)),
@@ -233,28 +352,21 @@ def route(board_doc: dict, pads: list[PadInfo], netlist: dict,
     ]
     best: RouteResult | None = None
     for order in orders:
-        # reset ownership to obstacles
-        for layer in (1, 2):
-            for ix in range(grid.nx):
-                for iy in range(grid.ny):
-                    grid.owner[layer][ix][iy] = set()
-        for p in pads:
-            if p.net and p.net != "GND":
-                grid.mark_rect(p.x - p.w / 2 - clearance, p.y - p.h / 2 - clearance,
-                               p.x + p.w / 2 + clearance, p.y + p.h / 2 + clearance,
-                               p.net)
+        grid.reset()
+        _mark_pads(grid, pads, clearance)
         tracks, vias, failed = [], [], []
         for net in order:
             ps = sorted(nets[net], key=lambda p: (p.x, p.y, p.pin))
-            got = _route_one(grid, net, ps)
+            got = _route_one(grid, net, ps, clearance)
             if got is None:
                 failed.append(net)
             else:
                 tracks.extend(got[0])
                 vias.extend(got[1])
-        res = RouteResult(tracks=tracks, vias=vias, unrouted=sorted(failed))
+        unrouted = sorted(set(failed) | set(missing))
+        res = RouteResult(tracks=tracks, vias=vias, unrouted=unrouted)
         if best is None or len(res.unrouted) < len(best.unrouted):
             best = res
         if not res.unrouted:
             return res
-    return best or RouteResult(unrouted=sorted(nets))
+    return best or RouteResult(unrouted=sorted(set(nets) | set(missing)))

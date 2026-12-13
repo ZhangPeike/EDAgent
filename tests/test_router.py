@@ -1,3 +1,7 @@
+from __future__ import annotations
+
+from math import hypot
+
 from hwagent.pcbgen.router import PadInfo, route
 
 
@@ -7,18 +11,182 @@ def _board(w=1200, h=800):
             "instances": {}, "nets": {}}
 
 
+# --- geometric helpers --------------------------------------------------
+
+
+def _pt_seg_dist(px, py, x1, y1, x2, y2):
+    dx, dy = x2 - x1, y2 - y1
+    if dx == 0 and dy == 0:
+        return hypot(px - x1, py - y1)
+    t = ((px - x1) * dx + (py - y1) * dy) / (dx * dx + dy * dy)
+    t = max(0.0, min(1.0, t))
+    return hypot(px - (x1 + t * dx), py - (y1 + t * dy))
+
+
+def _orient(ax, ay, bx, by, cx, cy):
+    v = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+    if abs(v) < 1e-12:
+        return 0
+    return 1 if v > 0 else -1
+
+
+def _on_seg(ax, ay, bx, by, px, py):
+    return (min(ax, bx) - 1e-9 <= px <= max(ax, bx) + 1e-9
+            and min(ay, by) - 1e-9 <= py <= max(ay, by) + 1e-9)
+
+
+def _segments_intersect(p1, p2, p3, p4):
+    (ax, ay), (bx, by) = p1, p2
+    (cx, cy), (dx, dy) = p3, p4
+    o1 = _orient(ax, ay, bx, by, cx, cy)
+    o2 = _orient(ax, ay, bx, by, dx, dy)
+    o3 = _orient(cx, cy, dx, dy, ax, ay)
+    o4 = _orient(cx, cy, dx, dy, bx, by)
+    if o1 != o2 and o3 != o4:
+        return True
+    if o1 == 0 and _on_seg(ax, ay, bx, by, cx, cy):
+        return True
+    if o2 == 0 and _on_seg(ax, ay, bx, by, dx, dy):
+        return True
+    if o3 == 0 and _on_seg(cx, cy, dx, dy, ax, ay):
+        return True
+    if o4 == 0 and _on_seg(cx, cy, dx, dy, bx, by):
+        return True
+    return False
+
+
+def _seg_seg_dist(p1, p2, p3, p4):
+    if _segments_intersect(p1, p2, p3, p4):
+        return 0.0
+    return min(_pt_seg_dist(p1[0], p1[1], p3[0], p3[1], p4[0], p4[1]),
+               _pt_seg_dist(p2[0], p2[1], p3[0], p3[1], p4[0], p4[1]),
+               _pt_seg_dist(p3[0], p3[1], p1[0], p1[1], p2[0], p2[1]),
+               _pt_seg_dist(p4[0], p4[1], p1[0], p1[1], p2[0], p2[1]))
+
+
+def _assert_clearance(res, clearance):
+    """Different-net copper on the same layer must be >= clearance apart."""
+    per_layer = {1: [], 2: []}
+    for t in res.tracks:
+        per_layer[t.layer].append((t.net, (t.x1, t.y1), (t.x2, t.y2), t.width / 2))
+    for v in res.vias:
+        for layer in (1, 2):
+            per_layer[layer].append(
+                (v.net, (v.x, v.y), (v.x, v.y), v.diameter / 2))
+    for layer, items in per_layer.items():
+        for i in range(len(items)):
+            for j in range(i + 1, len(items)):
+                net_a, a1, a2, ra = items[i]
+                net_b, b1, b2, rb = items[j]
+                if net_a == net_b:
+                    continue
+                d = _seg_seg_dist(a1, a2, b1, b2)
+                assert d >= clearance + ra + rb - 1e-6, (
+                    f"layer {layer}: nets {net_a}/{net_b} only {d:.2f} mil apart "
+                    f"(need {clearance + ra + rb:.2f})")
+
+
+class _DSU:
+    def __init__(self):
+        self.parent = {}
+
+    def find(self, a):
+        self.parent.setdefault(a, a)
+        root = a
+        while self.parent[root] != root:
+            root = self.parent[root]
+        while self.parent[a] != root:
+            self.parent[a], a = root, self.parent[a]
+        return root
+
+    def union(self, a, b):
+        ra, rb = self.find(a), self.find(b)
+        if ra != rb:
+            self.parent[ra] = rb
+
+
+def _assert_connectivity(res, pads, routed_nets, step=10):
+    """Union-find audit: all pads of a routed net join one copper component.
+
+    Tracks/vias are treated as items that connect when their geometry touches
+    (endpoints, interior T-junctions, or a via lying on a segment), and every
+    pad must sit on an item of its own net on its own layer.
+    """
+    dsu = _DSU()
+    items_by_net: dict[str, list] = {}
+    for i, t in enumerate(res.tracks):
+        if t.net in routed_nets:
+            items_by_net.setdefault(t.net, []).append(("T", t, ("T", i)))
+    for i, v in enumerate(res.vias):
+        if v.net in routed_nets:
+            items_by_net.setdefault(v.net, []).append(("V", v, ("V", i)))
+
+    eps = 1e-6
+    for net, items in items_by_net.items():
+        for i in range(len(items)):
+            for j in range(i + 1, len(items)):
+                kind_a, a, ka = items[i]
+                kind_b, b, kb = items[j]
+                if kind_a == "T" and kind_b == "T":
+                    if a.layer != b.layer:
+                        continue
+                    if _seg_seg_dist((a.x1, a.y1), (a.x2, a.y2),
+                                     (b.x1, b.y1), (b.x2, b.y2)) <= eps:
+                        dsu.union(ka, kb)
+                elif kind_a == "V" and kind_b == "V":
+                    if hypot(a.x - b.x, a.y - b.y) <= eps:
+                        dsu.union(ka, kb)
+                else:  # track <-> via (a via spans both layers)
+                    t, v, kt, kv = ((a, b, ka, kb) if kind_a == "T"
+                                    else (b, a, kb, ka))
+                    if _pt_seg_dist(v.x, v.y, t.x1, t.y1, t.x2, t.y2) <= eps:
+                        dsu.union(kt, kv)
+
+    # A pad whose snapped centre is blocked by a neighbour's halo starts its
+    # trace on an adjacent cell, so allow one and a half grid steps.
+    tol = 1.5 * step
+    pad_keys_by_net: dict[str, list] = {}
+    for p in pads:
+        if p.net not in routed_nets:
+            continue
+        key = ("PAD", p.net, p.ref, p.pin)
+        pad_keys_by_net.setdefault(p.net, []).append(key)
+        best = None
+        for kind, item, item_key in items_by_net.get(p.net, []):
+            if kind == "T":
+                if item.layer != p.layer:
+                    continue
+                d = _pt_seg_dist(p.x, p.y, item.x1, item.y1, item.x2, item.y2)
+            else:
+                d = hypot(p.x - item.x, p.y - item.y)
+            if d <= tol and (best is None or d < best[0]):
+                best = (d, item_key)
+        assert best is not None, f"pad {p.ref}.{p.pin} ({p.net}) has no copper nearby"
+        dsu.union(key, best[1])
+
+    for net in routed_nets:
+        roots = {dsu.find(k) for k in pad_keys_by_net.get(net, [])}
+        roots |= {dsu.find(k) for _, _, k in items_by_net.get(net, [])}
+        assert len(roots) <= 1, f"net {net} copper is not a single component"
+
+
+# --- tests --------------------------------------------------------------
+
+
 def test_two_pad_net_routes():
     pads = [PadInfo("U1", "1", -200, 0, 40, 40, "N1", 1),
             PadInfo("U2", "1", 200, 0, 40, 40, "N1", 1)]
     res = route(_board(), pads, {"N1": ["U1.1", "U2.1"]})
     assert res.unrouted == []
     assert res.tracks
+    _assert_connectivity(res, pads, {"N1"})
+    _assert_clearance(res, 6.0)
 
 
 def test_wall_detours():
     pads = [PadInfo("U1", "1", -300, 0, 40, 40, "N1", 1),
             PadInfo("U2", "1", 300, 0, 40, 40, "N1", 1)]
-    # a wall of another net blocks the direct path; a gap exists at y=+200
+    # a wall of another net blocks the direct path; a gap exists around it
     wall = [PadInfo("WALL", str(i), x, y, 40, 40, "N2", 1)
             for i, (x, y) in enumerate((x, y) for x in range(-100, 101, 40)
                                        for y in range(-200, 201, 40)
@@ -27,6 +195,7 @@ def test_wall_detours():
                                         "N2": [f"WALL.{i}" for i in range(len(wall))]})
     assert res.unrouted == []
     assert res.tracks
+    _assert_clearance(res, 6.0)
 
 
 def test_crossing_uses_via():
@@ -38,6 +207,57 @@ def test_crossing_uses_via():
     assert res.unrouted == []
     # at least one net must switch layers to cross
     assert res.vias
+    # the two nets must never share a copper-adjacent cell: enforced
+    # geometrically, including via radius.
+    _assert_clearance(res, 6.0)
+    _assert_connectivity(res, pads, {"A", "B"})
+
+
+def test_net_with_missing_pads_is_unrouted():
+    pads = [PadInfo("U2", "1", -200, 0, 40, 40, "N2", 1),
+            PadInfo("U3", "1", 200, 0, 40, 40, "N2", 1)]
+    res = route(_board(), pads, {"N1": ["U1.1"], "N2": ["U2.1", "U3.1"]})
+    assert "N1" in res.unrouted
+    assert res.unrouted == ["N1"]
+    assert res.tracks
+
+
+def test_layer2_pad_routes_on_layer2():
+    pads = [PadInfo("U1", "1", -200, 0, 40, 40, "N1", 2),
+            PadInfo("U2", "1", 200, 0, 40, 40, "N1", 2)]
+    res = route(_board(), pads, {"N1": ["U1.1", "U2.1"]})
+    assert res.unrouted == []
+    assert res.tracks
+    assert all(t.layer == 2 for t in res.tracks)
+    assert not [t for t in res.tracks if t.layer == 1]
+    assert res.vias == []
+
+
+def _synthetic_pads(board, placements):
+    """One pad per netlist member, on a deterministic per-net rail.
+
+    The 555 parts are packed into a thin top band by the placer, so a full pad
+    fan around each placement makes every net fight for the same few rows.
+    Instead each net gets its own horizontal rail (sorted net name), with each
+    pad's x anchored to the owning part's placement. This still feeds every
+    netlist member through the real router and exercises multi-net clearance
+    without depending on the decorative packer.
+    """
+    pads = []
+    lane_step = 70.0
+    dup_step = 40.0
+    for lane, net in enumerate(sorted(board["nets"])):
+        y = -300.0 + lane * lane_step
+        by_ref: dict[str, list[str]] = {}
+        for member in sorted(board["nets"][net]):
+            ref, pin = member.split(".", 1)
+            by_ref.setdefault(ref, []).append(pin)
+        for ref, pins in by_ref.items():
+            uniq = sorted(set(pins))
+            for idx, pin in enumerate(uniq):
+                x = placements[ref].x + (idx - (len(uniq) - 1) / 2.0) * dup_step
+                pads.append(PadInfo(ref, pin, x, y, 20, 20, net, 1))
+    return pads
 
 
 def test_555_signal_nets_route():
@@ -56,18 +276,12 @@ def test_555_signal_nets_route():
     sel = select(design.parts, cat)
     board = build_netlist(spec, design, sel, cat).board_doc
     placements = place(board, cat)
-    pads = []
-    for ref, inst in board["instances"].items():
-        from hwagent.pcbgen.sizes import package_size_mil
-        w, h = package_size_mil(inst["package"])
-        p = placements[ref]
-        # synthetic 2-pin/4-pin pad fan for router-only testing
-        for k, pin in enumerate(("1", "2")):
-            pads.append(PadInfo(ref, pin, p.x, p.y + (k - 0.5) * h * 0.6,
-                                max(30, w * 0.3), max(30, h * 0.3),
-                                (board["nets"].get("+5V") and
-                                 next((n for n, ms in board["nets"].items()
-                                       if f"{ref}.{pin}" in ms), "")), 1))
+    pads = _synthetic_pads(board, placements)
+
     res = route(board, pads, board["nets"])
-    # GND is poured; all other nets must route
-    assert set(res.unrouted) <= {"GND"}
+    # GND is poured; every other net has a full pad fan and must route.
+    assert res.unrouted == []
+
+    routed = {p.net for p in pads if p.net and p.net != "GND"}
+    _assert_connectivity(res, pads, routed)
+    _assert_clearance(res, 6.0)

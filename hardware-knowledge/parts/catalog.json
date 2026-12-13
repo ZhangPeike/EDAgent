@@ -154,7 +154,7 @@
       "verified_at": "2026-12-10", "source": "examples/555-breathing-led/bom-verified.json"
     },
     "cap_1uf_0805": {
-      "key": "cap_1uf_0805", "lcsc": "C141772", "mpn": "CT41G-0805-2X1-50V-1uF-K(N)",
+      "key": "cap_1uf_0805", "lcsc": "C141772", "mpn": "CT41G-0805-2X1-50V-1uF-K",
       "name": "1uF 50V 0805", "kind": "cap", "package": "0805",
       "pins": ["1","2"], "pin_map": {"1":"1","2":"2"},
       "device_uuid": "38a2a254e816493eaf107e20ba91efc0",

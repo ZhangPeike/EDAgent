@@ -25,6 +25,8 @@ def refresh_cache(adapter: LibQueryAdapter, lcsc_ids: list[str],
             continue
         if part:
             results[lcsc] = dict(part, lcsc=lcsc)
+        else:
+            results[lcsc] = {"lcsc": lcsc, "error": "not found"}
     out = {"fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
            "results": results}
     atomic_write_text(Path(cache_path),

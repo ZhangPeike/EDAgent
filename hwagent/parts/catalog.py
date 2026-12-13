@@ -8,7 +8,7 @@ from pathlib import Path
 from ..errors import DesignError
 
 LCSC_RE = re.compile(r"^C\d{3,}$")
-REQUIRED = ("key", "lcsc", "kind", "package", "price_cny",
+REQUIRED = ("key", "lcsc", "mpn", "kind", "package", "price_cny",
             "price_source", "source", "verified_at")
 
 

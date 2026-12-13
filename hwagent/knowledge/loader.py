@@ -146,11 +146,13 @@ def iter_files(paths) -> list[Path]:
     for p in paths:
         p = Path(p)
         if p.is_dir():
-            # `parts/` holds the part catalog, a provenance-tagged dataset
-            # validated by hwagent.parts, not a knowledge artifact.
+            # `parts/catalog.json` is the provenance-tagged part dataset
+            # validated by hwagent.parts, not a knowledge artifact. Skip only
+            # that exact top-level path; other nested `parts/` dirs are real
+            # knowledge artifacts and must stay in the evidence gate.
             for pattern in ("*.yaml", "*.yml", "*.json"):
                 out.extend(f for f in sorted(p.rglob(pattern))
-                           if "parts" not in f.relative_to(p).parts[:-1])
+                           if f.relative_to(p).as_posix() != "parts/catalog.json")
         elif p.suffix in (".yaml", ".yml", ".json") and p.exists():
             out.append(p)
     # de-dup preserving order

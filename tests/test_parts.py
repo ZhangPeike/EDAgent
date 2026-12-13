@@ -45,6 +45,18 @@ def test_catalog_rejects_bad_lcsc(tmp_path):
         Catalog.load(bad)
 
 
+def test_iter_files_skips_only_catalog(tmp_path):
+    from hwagent.knowledge.loader import iter_files
+    (tmp_path / "parts").mkdir()
+    (tmp_path / "parts" / "catalog.json").write_text("{}")
+    (tmp_path / "boards").mkdir()
+    (tmp_path / "boards" / "parts").mkdir()
+    (tmp_path / "boards" / "parts" / "rule.json").write_text("{}")
+    rels = {f.relative_to(tmp_path).as_posix() for f in iter_files([tmp_path])}
+    assert "parts/catalog.json" not in rels
+    assert "boards/parts/rule.json" in rels
+
+
 def test_live_refresh_writes_cache(tmp_path):
     from hwagent.parts.live import refresh_cache
 

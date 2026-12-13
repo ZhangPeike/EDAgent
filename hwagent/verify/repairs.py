@@ -12,7 +12,7 @@ def repair_decoupling(board_doc: dict, findings: list[dict]) -> dict | None:
              if f["rule_id"] in ("DEC-001", "DEC-003")}
     if not needs:
         return None
-    caps = [ref for ref, inst in board_doc["instances"].items()
+    caps = [ref for ref, inst in board_doc.get("instances", {}).items()
             if inst.get("kind") == "cap"
             and "100n" in str(inst.get("value", "")).lower()]
     if not caps:

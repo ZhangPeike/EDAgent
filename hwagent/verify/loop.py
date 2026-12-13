@@ -142,13 +142,22 @@ def _locked_failures(ledger: dict, board: dict) -> list[str]:
 def verify_project(project: Project, rules_paths, catalog: Catalog,
                    selection: Selection | None = None,
                    adapter=None, max_rounds: int = 3) -> VerifyResult:
+    if max_rounds < 1:
+        raise ValueError("max_rounds must be >= 1")
     repairs: list[dict] = []
     unverified = ["ERC (嘉立创EDA)", "DRC (嘉立创EDA)",
                   "DFM (嘉立创EDA)", "Gerber/BOM 导出 (嘉立创EDA)"]
     last_checks: list[CheckResult] = []
     last_findings: list[dict] = []
     last_metrics: dict = {}
-    selection = selection or selection_from_board(project.read_doc("board"), catalog)
+    if selection is None:
+        try:
+            selection = selection_from_board(project.read_doc("board"), catalog)
+        except Exception as e:  # noqa: BLE001 - schema-stage failure, report it
+            return VerifyResult(passed=False, complete=False, rounds=1,
+                                checks=[CheckResult("schema", "fail", [str(e)])],
+                                findings=[], repairs=repairs, metrics={},
+                                unverified=unverified)
 
     for round_no in range(1, max_rounds + 1):
         checks, findings = _run_checks(project, rules_paths, catalog,

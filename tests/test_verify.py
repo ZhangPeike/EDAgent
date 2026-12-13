@@ -120,6 +120,24 @@ def test_selection_from_board_roundtrip(tmp_path):
     assert sel.parts["U1"].part["lcsc"] == "C7707"
 
 
+def test_malformed_board_short_circuits(tmp_path):
+    p = _fresh_project(tmp_path)
+    board = p.read_doc("board")
+    board["instances"]["U1"] = "not-a-mapping"  # schema-valid object value
+    p.write_doc("board", board)
+    result = verify_project(p, [str(RULES)], CAT)
+    assert result.passed is False
+    assert result.rounds == 1
+    assert any(c.name == "schema" and c.status == "fail" for c in result.checks)
+
+
+def test_max_rounds_must_be_positive(tmp_path):
+    import pytest
+    p = _fresh_project(tmp_path)
+    with pytest.raises(ValueError):
+        verify_project(p, [str(RULES)], CAT, max_rounds=0)
+
+
 def test_repair_cost_swaps_to_cheaper_alternative():
     from hwagent.circuits.base import PartReq
     from hwagent.parts.selector import SelectedPart, Selection

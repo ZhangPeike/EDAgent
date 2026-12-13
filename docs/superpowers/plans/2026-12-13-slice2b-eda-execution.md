@@ -1093,7 +1093,8 @@ def place(board_doc: dict, catalog=None) -> dict[str, Placement]:
     # Connectors/switch anchor to edges first.
     connectors = [r for r, i in instances.items() if i.get("kind") == "connector"]
     switch = [r for r, i in instances.items() if i.get("kind") == "switch"]
-    left = [r for r in connectors if sizes[r][1] >= sizes[r][0] * 1.1]
+    left = [r for r in connectors
+            if "USB" in str(instances[r].get("package", "")).upper()]
     right = [r for r in connectors if r not in left]
     for ref in left[:1]:
         cw, ch = sizes[ref]

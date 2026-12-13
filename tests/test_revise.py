@@ -35,3 +35,14 @@ def test_revise_rejects_unsupported_delta(tmp_path):
     from hwagent.errors import UnsupportedRequest
     with pytest.raises(UnsupportedRequest):
         revise(res.project, "把板框改成 40x30", CFG)
+
+
+def test_revise_rejects_non_555_project(tmp_path):
+    import pytest
+    from hwagent.errors import UnsupportedRequest
+    res = create("USB Type-C转串口模块，用CH340N，带电源指示灯和TX/RX指示灯",
+                 tmp_path / "u2s1", CFG)
+    with pytest.raises(UnsupportedRequest):
+        revise(res.project, "LED换成RGB三色", CFG)
+    with pytest.raises(UnsupportedRequest):
+        revise(res.project, "加一个停止按键", CFG)

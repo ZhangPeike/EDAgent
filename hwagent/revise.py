@@ -10,6 +10,7 @@ import yaml
 
 from .config import Config
 from .errors import UnsupportedRequest
+from .fsutil import atomic_write_text
 from .knowledge import loader
 from .netlist import to_protel
 from .parts.catalog import Catalog
@@ -42,6 +43,25 @@ def parse_delta(prompt: str) -> set[str]:
             "不支持的增量改版。当前支持：RGB 三色 LED（“RGB/三色”）、"
             "停止/启动按键（“按键/停止/启动”）。板框与层数等锁定约束不能通过修订修改。")
     return flags
+
+
+def _require_555_board(board: dict) -> None:
+    """Incremental edits are defined only for the 555 breathing-lamp topology."""
+    u1 = board.get("instances", {}).get("U1")
+    nets = board.get("nets", {})
+    if u1 is not None:
+        mpn = u1.get("mpn", "") or "—"
+        value = u1.get("value", "") or "—"
+        is_555 = "tlc555" in f"{mpn} {value}".lower()
+        detail = f"U1 MPN={mpn}, value={value}"
+    else:
+        is_555 = False
+        detail = "未检测到 U1"
+    if is_555 and "LED_K" in nets:
+        return
+    raise UnsupportedRequest(
+        "增量改版目前仅支持 555 呼吸灯项目（U1 为 TLC555 且包含 LED_K 网络）；"
+        f"检测到 {detail}，不支持增量修订。")
 
 
 def _add_rgb(board: dict) -> list[dict]:
@@ -94,10 +114,10 @@ def _add_button(board: dict) -> list[dict]:
 
 def revise(project: Project, prompt: str, cfg: Config) -> ReviseResult:
     flags = parse_delta(prompt)
-    catalog = Catalog.load(cfg.parts_catalog)
-    loader.load_rules([cfg.rules_dir])
-
     board = copy.deepcopy(project.read_doc("board"))
+    _require_555_board(board)
+    catalog = Catalog.load(cfg.parts_catalog)
+
     changes: list[dict] = []
     if "rgb" in flags:
         changes.extend(_add_rgb(board))
@@ -142,5 +162,5 @@ def revise(project: Project, prompt: str, cfg: Config) -> ReviseResult:
         title=f"{project.name} · 修订后",
         verify=result.to_dict(), board=board, ledger=ledger,
         bom=selection.bom(), assumptions=board.get("assumptions", []))
-    project.path("report").write_text(report, encoding="utf-8")
+    atomic_write_text(project.path("report"), report)
     return ReviseResult(project=project, verify=result, changes=changes)

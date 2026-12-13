@@ -1,0 +1,113 @@
+import json
+from pathlib import Path
+
+import yaml
+
+from hwagent.circuits import build as build_circuit
+from hwagent.knowledge import loader
+from hwagent.ledger import build_ledger
+from hwagent.netlist import build as build_netlist
+from hwagent.parts.catalog import Catalog
+from hwagent.parts.selector import select
+from hwagent.planner.rules_fallback import plan
+from hwagent.project import Project
+from hwagent.safety import apply_files
+from hwagent.verify.loop import verify_project
+
+ROOT = Path(__file__).resolve().parents[1]
+CAT_PATH = ROOT / "hardware-knowledge/parts/catalog.json"
+CAT = Catalog.load(CAT_PATH)
+RULES = ROOT / "hardware-knowledge/interfaces"
+
+
+def _fresh_project(tmp_path):
+    """Build a project directly; Task 10 must not depend on Task 11's pipeline."""
+    p = Project.create(tmp_path / "p", "p", "555")
+    spec = plan("5V USB 555 呼吸灯，板子 30x20mm，成本 10 元")
+    design = build_circuit(spec["design"]["circuit"], spec)
+    sel = select(design.parts, CAT)
+    built = build_netlist(spec, design, sel, CAT)
+    ledger = build_ledger(spec, built.board_doc)
+    loader.validate_doc(spec, "spec")
+    loader.validate_doc(built.board_doc, "board-model")
+    loader.validate_doc(ledger, "ledger")
+    apply_files(p.root, {
+        "requirements.yaml": yaml.safe_dump(spec, allow_unicode=True, sort_keys=False),
+        "board.yaml": yaml.safe_dump(built.board_doc, allow_unicode=True,
+                                     sort_keys=False),
+        "constraints.yaml": yaml.safe_dump(ledger, allow_unicode=True,
+                                           sort_keys=False),
+        "netlist.json": json.dumps(built.netlist_doc, ensure_ascii=False, indent=2),
+    }, "test-fixture")
+    return p
+
+
+def test_verify_555_passes_and_reports_eda_unverified(tmp_path):
+    p = _fresh_project(tmp_path)
+    result = verify_project(p, [str(RULES)], CAT)
+    assert result.passed is True
+    assert result.complete is False
+    assert any("ERC" in u or "EDA" in u for u in result.unverified)
+    assert result.metrics["cost_cny"] > 0
+    assert result.metrics["area_mm2"] == 600
+
+
+def test_verify_detects_missing_decoupling_and_repairs(tmp_path):
+    p = _fresh_project(tmp_path)
+    board = p.read_doc("board")
+    board["peripherals"] = [x for x in board["peripherals"]
+                            if x.get("kind") != "decoupling"]
+    p.write_doc("board", board)
+    result = verify_project(p, [str(RULES)], CAT)
+    assert result.passed is True
+    assert any(r["kind"] == "add_decoupling" for r in result.repairs)
+    assert len([x for x in p.read_doc("board")["peripherals"]
+                if x.get("kind") == "decoupling"]) == 1
+
+
+def test_verify_reports_failure_when_unfixable(tmp_path):
+    p = _fresh_project(tmp_path)
+    board = p.read_doc("board")
+    board["nets"]["+5V"].append("U9.1")   # unknown ref
+    p.write_doc("board", board)
+    result = verify_project(p, [str(RULES)], CAT, max_rounds=3)
+    assert result.passed is False
+    assert result.rounds == 1  # no repair exists; report the actual attempt count
+    assert any(c.status == "fail" for c in result.checks)
+
+
+def test_verify_never_claims_pass_with_locked_violation(tmp_path):
+    p = _fresh_project(tmp_path)
+    ledger = p.read_doc("constraints")
+    for c in ledger["constraints"]:
+        if c["type"] == "board_outline":
+            c["value"]["width_mm"] = 999
+    p.write_doc("constraints", ledger)
+    result = verify_project(p, [str(RULES)], CAT)
+    assert result.passed is False
+    assert result.complete is False
+
+
+def test_selection_from_board_roundtrip(tmp_path):
+    from hwagent.verify.loop import selection_from_board
+    p = _fresh_project(tmp_path)
+    sel = selection_from_board(p.read_doc("board"), CAT)
+    assert sel.parts["U1"].part["lcsc"] == "C7707"
+
+
+def test_repair_cost_swaps_to_cheaper_alternative():
+    from hwagent.circuits.base import PartReq
+    from hwagent.parts.selector import SelectedPart, Selection
+    from hwagent.verify.repairs import repair_cost
+
+    expensive = {"key": "exp", "lcsc": "C1000", "kind": "ic",
+                 "mpn": "EXP", "package": "SOIC-8", "price_cny": 5.0,
+                 "price_source": "estimate"}
+    cheap = {"key": "cheap", "lcsc": "C1001", "kind": "ic",
+             "mpn": "CHEAP", "package": "SOIC-8", "price_cny": 1.0,
+             "price_source": "estimate"}
+    sel = Selection({"U1": SelectedPart(PartReq("U1", "exp", "ic"),
+                                        expensive, [cheap])})
+    out = repair_cost(sel, 1.5)
+    assert out is not None
+    assert out.parts["U1"].part["lcsc"] == "C1001"

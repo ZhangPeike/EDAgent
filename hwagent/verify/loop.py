@@ -1,0 +1,193 @@
+"""≤3-round verify loop. Never reports a pass for an unexecuted check."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import yaml
+
+from ..circuits.base import PartReq
+from ..knowledge.interface_check import check_path
+from ..knowledge import loader
+from ..ledger import locked_constraints, validate_ledger
+from ..netlist import validate_consistency
+from ..parts.catalog import Catalog
+from ..parts.selector import Selection, SelectedPart
+from ..project import Project
+from ..safety import apply_files
+from .repairs import repair_cost, repair_decoupling
+
+
+@dataclass
+class CheckResult:
+    name: str
+    status: str            # pass | fail | unverified
+    details: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict:
+        return {"name": self.name, "status": self.status,
+                "details": self.details}
+
+
+@dataclass
+class VerifyResult:
+    passed: bool
+    complete: bool
+    rounds: int
+    checks: list[CheckResult]
+    findings: list[dict]
+    repairs: list[dict]
+    metrics: dict
+    unverified: list[str]
+
+    def to_dict(self) -> dict:
+        return {"passed": self.passed, "complete": self.complete,
+                "rounds": self.rounds,
+                "checks": [c.to_dict() for c in self.checks],
+                "findings": self.findings, "repairs": self.repairs,
+                "metrics": self.metrics, "unverified": self.unverified}
+
+
+def selection_from_board(board_doc: dict, catalog: Catalog) -> Selection:
+    parts: dict[str, SelectedPart] = {}
+    for ref, inst in board_doc.get("instances", {}).items():
+        lcsc = inst.get("lcsc")
+        part = catalog.by_lcsc(lcsc) if lcsc else None
+        if part is None:
+            continue
+        req = PartReq(ref=ref, key=part["key"], kind=inst.get("kind", part["kind"]),
+                      value=inst.get("value"), role=inst.get("role"))
+        others = [catalog.get(k) for k in part.get("alternatives", [])]
+        parts[ref] = SelectedPart(req, part, others)
+    return Selection(parts, [])
+
+
+def _metrics(board_doc: dict, selection: Selection) -> dict:
+    outline = (board_doc.get("board") or {}).get("outline") or {}
+    w = float(outline.get("width_mm", 0))
+    h = float(outline.get("height_mm", 0))
+    caps = {r["name"]: r.get("capacity_ma") for r in
+            ((board_doc.get("supply") or {}).get("rails") or [])}
+    usage: dict[str, float] = {}
+    for inst in board_doc.get("instances", {}).values():
+        rail, cur = inst.get("rail"), inst.get("current_ma")
+        if rail and cur is not None:
+            usage[rail] = usage.get(rail, 0.0) + float(cur)
+    estimates = sorted({s.part["lcsc"] for s in selection.parts.values()
+                        if s.part.get("price_source") != "verified"})
+    return {"cost_cny": selection.total_cost_cny(),
+            "cost_estimate_for": estimates,
+            "area_mm2": round(w * h, 2),
+            "rail_usage_ma": usage,
+            "rail_capacity_ma": caps}
+
+
+def _run_checks(project: Project, rules_paths, catalog: Catalog,
+                selection: Selection, adapter) -> tuple[list[CheckResult], list[dict]]:
+    checks: list[CheckResult] = []
+    findings: list[dict] = []
+    try:
+        for key, kind in (("requirements", "spec"), ("board", "board-model"),
+                          ("constraints", "ledger")):
+            doc = project.read_doc(key)
+            loader.validate_doc(doc, kind)
+        checks.append(CheckResult("schema", "pass"))
+    except Exception as e:  # noqa: BLE001
+        checks.append(CheckResult("schema", "fail", [str(e)]))
+        return checks, findings
+
+    board = project.read_doc("board")
+    from ..board import board_from_dict
+    try:
+        check = check_path(board_from_dict(board), rules_paths)
+        findings = check["findings"]
+        status = "pass" if check["summary"]["pass"] else "fail"
+        checks.append(CheckResult("interface_check", status,
+                                  [f["rule_id"] for f in findings]))
+    except Exception as e:  # noqa: BLE001
+        checks.append(CheckResult("interface_check", "fail", [str(e)]))
+
+    errors = validate_consistency(board, catalog)
+    checks.append(CheckResult("netlist_consistency",
+                              "pass" if not errors else "fail", errors))
+    return checks, findings
+
+
+def verify_project(project: Project, rules_paths, catalog: Catalog,
+                   selection: Selection | None = None,
+                   adapter=None, max_rounds: int = 3) -> VerifyResult:
+    repairs: list[dict] = []
+    unverified = ["ERC (嘉立创EDA)", "DRC (嘉立创EDA)",
+                  "DFM (嘉立创EDA)", "Gerber/BOM 导出 (嘉立创EDA)"]
+    last_checks: list[CheckResult] = []
+    last_findings: list[dict] = []
+    last_metrics: dict = {}
+    selection = selection or selection_from_board(project.read_doc("board"), catalog)
+
+    for round_no in range(1, max_rounds + 1):
+        checks, findings = _run_checks(project, rules_paths, catalog,
+                                       selection, adapter)
+        board = project.read_doc("board")
+        metrics = _metrics(board, selection)
+        limit = None
+        for c in project.read_doc("constraints").get("constraints", []):
+            if c.get("type") == "cost_limit":
+                limit = float((c.get("value") or {}).get("cny"))
+        if limit is not None and metrics["cost_cny"] > limit:
+            checks.append(CheckResult("cost", "fail",
+                                      [f"{metrics['cost_cny']} > {limit}"]))
+        else:
+            checks.append(CheckResult("cost", "pass" if limit is not None else "unverified"))
+        spec = project.read_doc("requirements")["spec"]
+        max_mm = spec["dimensions"]["max_mm"]
+        if metrics["area_mm2"] > float(max_mm[0]) * float(max_mm[1]):
+            checks.append(CheckResult("area", "fail", [str(metrics["area_mm2"])]))
+        else:
+            checks.append(CheckResult("area", "pass"))
+        for rail, used in metrics["rail_usage_ma"].items():
+            cap = metrics["rail_capacity_ma"].get(rail)
+            if cap is not None and used > float(cap):
+                checks.append(CheckResult(f"rail:{rail}", "fail",
+                                          [f"{used} > {cap}"]))
+        ledger = project.read_doc("constraints")
+        try:
+            validate_ledger(ledger)
+            board_outline = (board.get("board") or {}).get("outline") or {}
+            for c in locked_constraints(ledger):
+                if c["type"] == "board_outline":
+                    v = c["value"]
+                    if (float(v.get("width_mm")) != float(board_outline.get("width_mm"))
+                            or float(v.get("height_mm")) != float(board_outline.get("height_mm"))):
+                        checks.append(CheckResult("locked_constraints", "fail",
+                                                  [f"board_outline 被修改: {board_outline}"]))
+                        break
+            else:
+                checks.append(CheckResult("locked_constraints", "pass"))
+        except Exception as e:  # noqa: BLE001
+            checks.append(CheckResult("locked_constraints", "fail", [str(e)]))
+
+        last_checks, last_findings, last_metrics = checks, findings, metrics
+        if not any(c.status == "fail" for c in checks):
+            return VerifyResult(True, False, round_no, checks, findings,
+                                repairs, metrics, unverified)
+
+        if round_no == max_rounds:
+            break
+        repaired = repair_decoupling(board, findings)
+        if repaired is not None:
+            apply_files(project.root,
+                        {"board.yaml": yaml.safe_dump(repaired, allow_unicode=True,
+                                                      sort_keys=False)},
+                        "verify-repair-decoupling")
+            repairs.append({"kind": "add_decoupling", "round": round_no})
+            continue
+        if limit is not None and metrics["cost_cny"] > limit:
+            new_sel = repair_cost(selection, limit)
+            if new_sel is not None:
+                selection = new_sel
+                repairs.append({"kind": "swap_part", "round": round_no,
+                                "new_cost": selection.total_cost_cny()})
+                continue
+        break
+
+    return VerifyResult(False, False, round_no, last_checks, last_findings,
+                        repairs, last_metrics, unverified)

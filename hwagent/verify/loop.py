@@ -230,9 +230,37 @@ def _locked_failures(ledger: dict, board: dict) -> list[str]:
     return failures
 
 
+def _with_eda(result: VerifyResult, project: Project, adapter,
+              eda_project) -> VerifyResult:
+    """Append editor verdicts to a completed offline result.
+
+    Runs only when a live adapter and project are supplied. Any editor `fail`
+    vetoes `passed`; a check that could not run (e.g. DFM on a private build)
+    stays `unverified` and is never counted as a pass.
+    """
+    if adapter is None or eda_project is None:
+        return result
+    from ..eda.checks import run_eda_checks
+    eda_checks = run_eda_checks(adapter, eda_project, project.read_doc("board"))
+    for c in eda_checks:
+        result.checks.append(CheckResult(c.name, c.status(), c.details))
+        if c.status() == "fail":
+            result.passed = False
+        if c.status() == "unverified":
+            if c.name not in result.unverified:
+                result.unverified.append(c.name)
+        else:
+            prefix = c.name.replace("eda_", "").upper()
+            result.unverified = [u for u in result.unverified
+                                 if not u.startswith(prefix)]
+    result.complete = not result.unverified
+    return result
+
+
 def verify_project(project: Project, rules_paths, catalog: Catalog,
                    selection: Selection | None = None,
-                   adapter=None, max_rounds: int = 3) -> VerifyResult:
+                   adapter=None, eda_project=None,
+                   max_rounds: int = 3) -> VerifyResult:
     if max_rounds < 1:
         raise ValueError("max_rounds must be >= 1")
     repairs: list[dict] = []
@@ -294,8 +322,10 @@ def verify_project(project: Project, rules_paths, catalog: Catalog,
 
         last_checks, last_findings, last_metrics = checks, findings, metrics
         if not any(c.status == "fail" for c in checks):
-            return VerifyResult(True, False, round_no, checks, findings,
-                                repairs, metrics, unverified, selection)
+            return _with_eda(
+                VerifyResult(True, False, round_no, checks, findings,
+                             repairs, metrics, unverified, selection),
+                project, adapter, eda_project)
 
         if round_no == max_rounds:
             break
@@ -328,5 +358,7 @@ def verify_project(project: Project, rules_paths, catalog: Catalog,
                     continue
         break
 
-    return VerifyResult(False, False, round_no, last_checks, last_findings,
-                        repairs, last_metrics, unverified, selection)
+    return _with_eda(
+        VerifyResult(False, False, round_no, last_checks, last_findings,
+                     repairs, last_metrics, unverified, selection),
+        project, adapter, eda_project)

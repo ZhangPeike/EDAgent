@@ -7,7 +7,7 @@ from hwagent.tools import calc
 def test_timer_choice_hits_two_seconds():
     ra, rb, ct = choose_timer(2.0)
     period = calc.astable_period(ra, rb, ct)
-    assert abs(period - 2.0) / 2.0 < 0.15
+    assert abs(period - 2.0) / 2.0 < 0.10  # TMR-001 tolerance
     assert ra == 100_000
 
 
@@ -40,3 +40,16 @@ def test_unreachable_period_rejected():
     from hwagent.errors import UnsupportedRequest
     with pytest.raises(UnsupportedRequest):
         choose_timer(5.0)
+
+
+def test_reset_tied_high():
+    d = build("ne555_blinker_v1", plan("555 呼吸灯"))
+    assert "U1.4" in d.nets["+5V"]
+    assert "U1.4" not in d.nc_pins
+
+
+def test_part_keys_match_values():
+    d = build("ne555_blinker_v1", plan("555 呼吸灯"))
+    parts = {p.ref: p for p in d.parts}
+    assert parts["R2"].key == "res_1m5_0805" and parts["R2"].value == "1.5M"
+    assert parts["C1"].key == "cap_1uf_0805" and parts["C1"].value == "1uF"

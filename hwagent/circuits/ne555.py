@@ -14,7 +14,8 @@ from .base import CircuitDesign, PartReq
 RA_OHM = 100_000.0
 RB_OHM = 1_500_000.0
 CT_CHOICES = (100e-9, 1e-6)
-MAX_REL_ERROR = 0.15
+# TMR-001 (hardware-knowledge/interfaces/timer/rules.yaml) enforces ±10%.
+MAX_REL_ERROR = 0.10
 
 
 def choose_timer(period_s: float) -> tuple[float, float, float]:
@@ -26,8 +27,9 @@ def choose_timer(period_s: float) -> tuple[float, float, float]:
     actual = calc.astable_period(RA_OHM, RB_OHM, ct)
     if abs(actual - period_s) / period_s > MAX_REL_ERROR:
         raise UnsupportedRequest(
-            "当前 555 模板只支持约 0.18–2.5s 的呼吸周期"
-            "（RA=100k, RB=1.5M, CT=100nF/1uF）；"
+            "当前 555 模板只能覆盖两档相近的呼吸周期："
+            "CT=100nF 时约 0.19–0.24s，CT=1uF 时约 1.93–2.36s"
+            "（RA=100k, RB=1.5M；TMR-001 要求目标与实际偏差 ≤±10%）；"
             f"{period_s:g}s 超出该范围。"
         )
     return RA_OHM, RB_OHM, ct
@@ -77,7 +79,8 @@ def build_ne555(spec_doc: dict) -> CircuitDesign:
     ]
 
     nets = {
-        "+5V": ["J1.A4B9", "J1.B4A9", "U1.8", "R1.1", "R4.1", "C3.2", "C4.2"],
+        "+5V": ["J1.A4B9", "J1.B4A9", "U1.4", "U1.8", "R1.1", "R4.1",
+                "C3.2", "C4.2"],
         "GND": ["J1.A1B12", "J1.B1A12", "J1.1", "J1.2", "J1.3", "J1.4",
                 "U1.1", "R5.2", "R6.2", "C1.1", "C2.1", "C3.1", "C4.1",
                 "R3.2"],
@@ -115,7 +118,9 @@ def build_ne555(spec_doc: dict) -> CircuitDesign:
         {"kind": "bulk", "net": "+5V", "value": "1uF"},
         {"kind": "timing_rc", "for": "U1", "RA": _fmt_ohm(ra),
          "RB": _fmt_ohm(rb), "CT": _fmt_cap(ct),
-         "period_s": round(calc.astable_period(ra, rb, ct), 4)},
+         # Target period: TMR-001 recomputes the formula and compares it here.
+         "period_s": period,
+         "actual_period_s": round(calc.astable_period(ra, rb, ct), 4)},
         {"kind": "led_drive", "led": "D1", "vs": 5.0, "vf": 1.9, "r_ohm": r_led},
     ]
 
@@ -131,7 +136,8 @@ def build_ne555(spec_doc: dict) -> CircuitDesign:
         "text": f"定时网络取 RA={_fmt_ohm(ra)}, RB={_fmt_ohm(rb)}, CT={_fmt_cap(ct)}；"
                 f"目标 {period:g}s，E24/受控料号近似后 {actual_period:.3f}s"
                 f"（偏差 {deviation_pct:.1f}%）",
-        "impact": "周期由 555 无稳态公式计算，偏差 >10% 时规则检查会报错",
+        "impact": "TMR-001 要求实际周期与目标周期偏差 ≤±10%，"
+                  "超差时 interface-check 报错",
         "needs_user": False,
     })
     return CircuitDesign(

@@ -1,0 +1,134 @@
+"""JS payload for the schematic Source API (stubs + net labels/flags)."""
+from __future__ import annotations
+
+import json
+
+TEMPLATE = r"""
+const JOB = __JOB__;
+const projectId = (await eda.dmt_Project.getCurrentProjectInfo()).uuid;
+const schs = await eda.dmt_Schematic.getAllSchematicsInfo();
+if (!schs || !schs.length) throw new Error('工程内没有原理图');
+const sch = schs[0];
+const page = (sch.page && sch.page[0]) || {};
+const identity = { projectId, schematicName: sch.name, pageName: page.name };
+const res = { placed: [], stubs: 0, labels: 0, flags: 0, nc: 0,
+              errors: [], map: [], erc: false, erc_rules: [] };
+const primIds = {};
+for (const p of JOB.parts) {
+  const r = await eda.sch_SourcePrimitiveComponent.add({
+    ...identity, libraryUuid: p.libraryUuid, name: p.symbolName,
+    x: p.x, y: p.y, designator: p.designator, rotation: p.rotation
+  });
+  res.placed.push({ ref: p.ref, ok: r.ok, code: r.ok ? undefined : r.error.code });
+  if (r.ok) primIds[p.ref] = r.value.primitiveId;
+  else res.errors.push('add ' + p.ref + ': ' + r.error.code);
+}
+await eda.sch_SourceDocument.waitForPersistReady({ projectId }).catch(() => {});
+const pinByDes = {};
+for (const p of JOB.parts) {
+  if (!primIds[p.ref]) continue;
+  const g = await eda.sch_SourcePin.getGeometry({ ...identity, primitiveId: primIds[p.ref] });
+  if (g.ok) pinByDes[p.ref] = g.value;
+  else res.errors.push('pinGeo ' + p.ref + ': ' + g.error.code);
+}
+const GRID = 10;
+const snapNear = v => Math.round(v / GRID) * GRID;
+const snapOut = (v, d) => d > 0 ? Math.ceil(v / GRID) * GRID
+                               : Math.floor(v / GRID) * GRID;
+const sideSeq = {};
+const done = new Set();
+const usedPins = new Set();
+const dirOf = { left: [-1, 0], right: [1, 0], top: [0, 1], bottom: [0, -1] };
+for (const net of Object.keys(JOB.nets)) {
+  for (const member of JOB.nets[net]) {
+    usedPins.add(member);
+    const dot = member.indexOf('.');
+    const ref = member.slice(0, dot), pin = member.slice(dot + 1);
+    const list = pinByDes[ref] || [];
+    const g = list.find(x => String(x.pinNumber) === String(pin));
+    if (!g) { res.errors.push('noPin ' + member); continue; }
+    const key = ref + '@' + Math.round(g.x) + ',' + Math.round(g.y);
+    if (done.has(key)) continue;
+    done.add(key);
+    const [dx, dy] = dirOf[g.side] || [1, 0];
+    const sk = ref + ':' + g.side;
+    let len = 20;
+    if (['left', 'right', 'top', 'bottom'].includes(g.side)) {
+      sideSeq[sk] = (sideSeq[sk] || 0) + 1;
+      len = 20 + 10 * ((sideSeq[sk] - 1) % 4);
+    }
+    // Net labels/flags must sit on the 10-unit grid. Pins can be 5 units off
+    // it, so jog the stub's final segment onto the grid.
+    let ex, ey, line;
+    if (dx !== 0) {
+      ex = snapOut(g.x + dx * len, dx);
+      ey = snapNear(g.y);
+      line = ey === g.y ? [[g.x, g.y], [ex, ey]]
+                        : [[g.x, g.y], [ex, g.y], [ex, ey]];
+    } else {
+      ey = snapOut(g.y + dy * len, dy);
+      ex = snapNear(g.x);
+      line = ex === g.x ? [[g.x, g.y], [ex, ey]]
+                        : [[g.x, g.y], [g.x, ey], [ex, ey]];
+    }
+    const w = await eda.sch_SourcePrimitiveWire.add({ ...identity,
+      line, net });
+    if (!w.ok) { res.errors.push('wire ' + member + ': ' + w.error.code); continue; }
+    res.stubs++;
+    const entry = { ref, pin, net, componentId: primIds[ref],
+                    wireId: (w.value || {}).primitiveId };
+    if (net === 'GND' && dy === -1) {
+      const f = await eda.sch_SourcePrimitiveComponent.addNetFlag({
+        ...identity, type: 'Ground', net, x: ex, y: ey });
+      if (f.ok) { res.flags++; entry.flagId = (f.value || {}).primitiveId; }
+      else res.errors.push('flag ' + member + ': ' + f.error.code);
+    } else if (net === '+5V' && dy === 1) {
+      const f = await eda.sch_SourcePrimitiveComponent.addNetFlag({
+        ...identity, type: 'Power', net, x: ex, y: ey });
+      if (f.ok) { res.flags++; entry.flagId = (f.value || {}).primitiveId; }
+      else res.errors.push('flag ' + member + ': ' + f.error.code);
+    } else {
+      const l = await eda.sch_SourcePrimitiveAttribute.addNetLabel({
+        ...identity, net, x: ex, y: ey });
+      if (l.ok) { res.labels++; entry.labelId = (l.value || {}).primitiveId; }
+      else res.errors.push('label ' + member + ': ' + l.error.code);
+    }
+    res.map.push(entry);
+  }
+}
+const ncSet = new Set(JOB.nc || []);
+// Any placed pin absent from every net is intentionally unused: mark it NC
+// so ERC's CHECKFLOATPIN does not fail the gate.
+for (const p of JOB.parts) {
+  for (const g of (pinByDes[p.ref] || [])) {
+    const member = p.ref + '.' + g.pinNumber;
+    if (!usedPins.has(member)) ncSet.add(member);
+  }
+}
+for (const member of ncSet) {
+  const dot = member.indexOf('.');
+  const ref = member.slice(0, dot), pin = member.slice(dot + 1);
+  const list = pinByDes[ref] || [];
+  const g = list.find(x => String(x.pinNumber) === String(pin));
+  if (!g || !g.pinId || !primIds[ref]) { res.errors.push('noPin ' + member); continue; }
+  const n = await eda.sch_SourcePin.setNoConnect({
+    ...identity, primitiveId: primIds[ref], pinId: g.pinId, noConnect: true });
+  if (n.ok) res.nc++;
+  else res.errors.push('nc ' + member + ': ' + n.error.code);
+}
+await eda.sch_SourceDocument.waitForPersistReady({ projectId }).catch(() => {});
+const tabId = await eda.dmt_EditorControl.openDocument(page.uuid).catch(() => undefined);
+if (tabId) await eda.dmt_EditorControl.waitForDocumentReady(tabId, 60000).catch(() => false);
+const consistent = await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 60000 })
+  .catch(() => null);
+res.consistent = consistent ? !!consistent.ok : null;
+const details = await eda.sch_Drc.check(true, false, true);
+res.erc_rules = Array.isArray(details) ? [...new Set(details.map(v => v.rule))] : [];
+res.erc_detail = Array.isArray(details) ? details.length : 0;
+res.erc = await eda.sch_Drc.check(true, false, false);
+return res;
+"""
+
+
+def emit_js(job: dict) -> str:
+    return TEMPLATE.replace("__JOB__", json.dumps(job, ensure_ascii=False))

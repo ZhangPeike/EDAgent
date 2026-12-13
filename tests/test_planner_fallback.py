@@ -45,3 +45,20 @@ def test_unknown_prompt_rejected():
 def test_schema_rejects_missing_field():
     with pytest.raises(SchemaError):
         validate_requirements({"kind": "spec", "spec": {}, "design": {"circuit": "ne555_blinker_v1"}})
+
+
+def test_non_5v_prompt_rejected():
+    with pytest.raises(UnsupportedRequest) as e:
+        plan("设计一个12V供电的555呼吸灯")
+    assert "5V USB" in str(e.value)
+
+
+def test_battery_prompt_rejected():
+    with pytest.raises(UnsupportedRequest):
+        plan("3节AA电池供电的555呼吸灯")
+
+
+def test_missing_supply_is_an_assumption():
+    doc = plan("555 呼吸灯")
+    texts = " ".join(a["text"] for a in doc["assumptions"])
+    assert "未指定供电" in texts

@@ -20,7 +20,15 @@ from .project import Project
 from .safety import restore
 from .verify.loop import verify_project
 
-STUB_COMMANDS = ["revise", "export", "sim", "review", "eval", "fw", "app"]
+STUB_COMMANDS = ["export", "sim", "review", "eval", "fw", "app"]
+
+
+def _add_revise_parser(sub):
+    rv = sub.add_parser("revise", help="增量改版（案例②）")
+    rv.add_argument("project")
+    rv.add_argument("prompt")
+    rv.add_argument("--json", action="store_true")
+    return rv
 
 
 # --------------------------------------------------------------------- parser
@@ -62,6 +70,8 @@ def build_parser() -> argparse.ArgumentParser:
     pt.add_argument("--lcsc", default=None)
     pt.add_argument("--catalog", default=None)
     pt.add_argument("--json", action="store_true")
+
+    _add_revise_parser(sub)
 
     x = sub.add_parser("validate", help="schema + evidence-gate + L2 reference validation")
     x.add_argument("paths", nargs="+")
@@ -412,6 +422,15 @@ def cmd_search(args) -> int:
     return 0
 
 
+def cmd_revise(args) -> int:
+    from .revise import revise
+    project = Project.load(args.project)
+    res = revise(project, args.prompt, load_config())
+    _emit(res.summary(), args.json,
+          lambda p: print(f"修订完成: {'通过' if p['verify']['passed'] else '未通过'}"))
+    return 0 if res.verify.passed else 1
+
+
 def cmd_stub(args) -> int:
     print(f"hwagent: '{args.cmd}' is not available in this slice",
           file=sys.stderr)
@@ -430,6 +449,7 @@ HANDLERS = {
     "check": cmd_check,
     "learn": cmd_learn,
     "search": cmd_search,
+    "revise": cmd_revise,
     **{name: cmd_stub for name in STUB_COMMANDS},
 }
 

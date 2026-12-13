@@ -230,6 +230,23 @@ def _locked_failures(ledger: dict, board: dict) -> list[str]:
     return failures
 
 
+_EDA_UNVERIFIED_LABELS = {
+    "eda_erc": "ERC (嘉立创EDA)",
+    "eda_drc": "DRC (嘉立创EDA)",
+    "eda_dfm": "DFM (嘉立创EDA)",
+    "eda_netlist_compare": "网表比对",
+    "eda_ratlines": "未布通飞线",
+}
+
+
+def _detail_str(detail) -> str:
+    """Check details are free-form offline strings + editor dicts; the HTML/JSON
+    report wants text, so render dicts as compact JSON."""
+    if isinstance(detail, str):
+        return detail
+    return json.dumps(detail, ensure_ascii=False, sort_keys=True)
+
+
 def _with_eda(result: VerifyResult, project: Project, adapter,
               eda_project) -> VerifyResult:
     """Append editor verdicts to a completed offline result.
@@ -243,16 +260,16 @@ def _with_eda(result: VerifyResult, project: Project, adapter,
     from ..eda.checks import run_eda_checks
     eda_checks = run_eda_checks(adapter, eda_project, project.read_doc("board"))
     for c in eda_checks:
-        result.checks.append(CheckResult(c.name, c.status(), c.details))
+        result.checks.append(CheckResult(c.name, c.status(),
+                                         [_detail_str(d) for d in c.details]))
+        label = _EDA_UNVERIFIED_LABELS.get(c.name, c.name)
         if c.status() == "fail":
             result.passed = False
+        # A pass/fail clears the label; unverified keeps it exactly once (the
+        # pre-seeded Chinese labels already exist, so don't add machine names).
+        result.unverified = [u for u in result.unverified if u != label]
         if c.status() == "unverified":
-            if c.name not in result.unverified:
-                result.unverified.append(c.name)
-        else:
-            prefix = c.name.replace("eda_", "").upper()
-            result.unverified = [u for u in result.unverified
-                                 if not u.startswith(prefix)]
+            result.unverified.append(label)
     result.complete = not result.unverified
     return result
 

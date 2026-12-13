@@ -1,31 +1,60 @@
 import shutil
-from pathlib import Path
 
 import pytest
 
-from hwagent.eda.base import EdaCheckResult
 from hwagent.eda.checks import run_eda_checks
+from hwagent.verify.loop import verify_project
+
+from test_verify import CAT, RULES, _fresh_project
+
+
+class Fake:
+    def __init__(self, result):
+        self.available = True
+        self.result = result
+        self.calls = []
+
+    def invoke(self, session, js, timeout_ms=120000):
+        self.calls.append(session)
+        return self.result
+
+
+class Eda:
+    session = "s1"
+
+
+def _raw_for(board, **overrides):
+    """Build a passing editor payload whose pads mirror the board nets."""
+    pads = {}
+    for net, members in (board.get("nets") or {}).items():
+        for m in members:
+            ref, sep, pin = m.partition(".")
+            if sep and pin:
+                pads.setdefault(ref, {})[pin] = net
+    raw = {"erc_ok": True, "erc_rules": [], "erc_count": 0,
+           "drc_ok": True, "drc_count": 0, "drc_details": [],
+           "dfm_ok": None, "dfm_error": "private build only",
+           "rats": [], "pads": pads, "errors": []}
+    raw.update(overrides)
+    return raw
+
+
+def _verify_with(tmp_path, **overrides):
+    p = _fresh_project(tmp_path)
+    board = p.read_doc("board")
+    adapter = Fake(_raw_for(board, **overrides))
+    result = verify_project(p, [str(RULES)], CAT,
+                            adapter=adapter, eda_project=Eda())
+    return result, adapter
 
 
 def test_run_eda_checks_fake():
-    class Fake:
-        def __init__(self):
-            self.available = True
-        def invoke(self, session, js, timeout_ms=120000):
-            return {
-                "erc_ok": True, "erc_rules": [], "erc_count": 0,
-                "drc_ok": True, "drc_count": 0, "drc_details": [],
-                "dfm_ok": None, "dfm_error": "private build only",
-                "rats": [],
-                "pads": {"U1": {"1": "GND", "2": "+5V"}},
-            }
-
-    class Eda:
-        session = "s1"
-
-    board = {"instances": {"U1": {}},
-             "nets": {"GND": ["U1.1"], "+5V": ["U1.2"]}}
-    checks = run_eda_checks(Fake(), Eda(), board)
+    adapter = Fake(_raw_for(
+        {"instances": {"U1": {}},
+         "nets": {"GND": ["U1.1"], "+5V": ["U1.2"]}}))
+    checks = run_eda_checks(
+        adapter, Eda(),
+        {"instances": {"U1": {}}, "nets": {"GND": ["U1.1"], "+5V": ["U1.2"]}})
     names = {c.name: c for c in checks}
     assert names["eda_erc"].status() == "pass"
     assert names["eda_drc"].status() == "pass"
@@ -35,21 +64,98 @@ def test_run_eda_checks_fake():
 
 
 def test_netlist_mismatch_fails():
-    class Fake:
-        available = True
-        def invoke(self, *a, **k):
-            return {"erc_ok": True, "erc_rules": [], "erc_count": 0,
-                    "drc_ok": True, "drc_count": 0, "drc_details": [],
-                    "dfm_ok": None, "dfm_error": "private",
-                    "rats": [], "pads": {"U1": {"1": "+5V", "2": "GND"}}}
-
-    class Eda:
-        session = "s1"
-
-    board = {"instances": {"U1": {}},
-             "nets": {"GND": ["U1.1"], "+5V": ["U1.2"]}}
-    checks = run_eda_checks(Fake(), Eda(), board)
+    adapter = Fake(_raw_for(
+        {"instances": {"U1": {}},
+         "nets": {"GND": ["U1.1"], "+5V": ["U1.2"]}},
+        pads={"U1": {"1": "+5V", "2": "GND"}}))
+    checks = run_eda_checks(
+        adapter, Eda(),
+        {"instances": {"U1": {}}, "nets": {"GND": ["U1.1"], "+5V": ["U1.2"]}})
     assert {c.name: c for c in checks}["eda_netlist_compare"].status() == "fail"
+
+
+def test_netlist_spurious_copper_and_unknown_ref_fail():
+    board = {"instances": {"U1": {}}, "nets": {"GND": ["U1.1"]}}
+    checks = run_eda_checks(
+        Fake(_raw_for(board, pads={
+            "U1": {"1": "GND", "2": "+5V"},   # pin 2 tied to an undeclared net
+            "U2": {"1": "GND"},               # ref absent from board model
+        })), Eda(), board)
+    result = {c.name: c for c in checks}["eda_netlist_compare"]
+    assert result.status() == "fail"
+    text = " ".join(str(d) for d in result.details)
+    assert "U1" in text and "U2" in text
+
+
+def test_dfm_without_wellformed_verdict_is_unverified():
+    raw = _raw_for({"instances": {}, "nets": {}})
+    del raw["dfm_ok"]              # e.g. checkDfm returned {} / an exception
+    checks = run_eda_checks(Fake(raw), Eda(), {"instances": {}, "nets": {}})
+    assert {c.name: c for c in checks}["eda_dfm"].status() == "unverified"
+
+
+def test_missing_ratlines_are_unverified_not_pass():
+    raw = _raw_for({"instances": {}, "nets": {}})
+    del raw["rats"]                # editor block failed before getRatlines
+    checks = run_eda_checks(Fake(raw), Eda(), {"instances": {}, "nets": {}})
+    assert {c.name: c for c in checks}["eda_ratlines"].status() == "unverified"
+
+
+def test_errors_surface_in_check_details():
+    board = {"instances": {"U1": {}}, "nets": {"GND": ["U1.1"]}}
+    raw = _raw_for(board, erc_ok=False,
+                   errors=["erc: boom", "drc: pcb boom"])
+    checks = {c.name: c for c in run_eda_checks(Fake(raw), Eda(), board)}
+    assert any("boom" in str(d) for d in checks["eda_erc"].details)
+    assert any("pcb boom" in str(d) for d in checks["eda_drc"].details)
+
+
+def test_verify_appends_eda_and_clears_passed_labels(tmp_path):
+    result, adapter = _verify_with(tmp_path)
+    assert adapter.calls == ["s1"]
+    names = [c.name for c in result.checks]
+    for name in ("eda_erc", "eda_drc", "eda_dfm",
+                 "eda_netlist_compare", "eda_ratlines"):
+        assert name in names
+    assert result.passed is True
+    assert "ERC (嘉立创EDA)" not in result.unverified
+    assert "DRC (嘉立创EDA)" not in result.unverified
+    # DFM stayed unverified: exactly the Chinese label, no machine name.
+    assert result.unverified.count("DFM (嘉立创EDA)") == 1
+    assert "eda_dfm" not in result.unverified
+    assert result.complete is False   # Gerber/BOM export is still unverified
+    eda_erc = next(c for c in result.checks if c.name == "eda_erc")
+    assert eda_erc.status == "pass"
+    assert all(isinstance(d, str) for d in eda_erc.details)
+
+
+def test_verify_erc_failure_sets_passed_false(tmp_path):
+    result, _ = _verify_with(tmp_path, erc_ok=False)
+    assert result.passed is False
+    erc = next(c for c in result.checks if c.name == "eda_erc")
+    assert erc.status == "fail"
+    assert "ERC (嘉立创EDA)" not in result.unverified
+
+
+def test_verify_ratline_failure_sets_passed_false(tmp_path):
+    result, _ = _verify_with(tmp_path, rats=["GND"])
+    assert result.passed is False
+    rats = next(c for c in result.checks if c.name == "eda_ratlines")
+    assert rats.status == "fail"
+    assert "未布通飞线" not in result.unverified
+
+
+def test_verify_schema_failure_skips_eda_and_never_invokes(tmp_path):
+    p = _fresh_project(tmp_path)
+    req = p.read_doc("requirements")
+    del req["spec"]
+    p.write_doc("requirements", req)
+    adapter = Fake(_raw_for(p.read_doc("board")))
+    result = verify_project(p, [str(RULES)], CAT,
+                            adapter=adapter, eda_project=Eda())
+    assert adapter.calls == []
+    assert result.passed is False
+    assert "ERC (嘉立创EDA)" in result.unverified
 
 
 @pytest.mark.skipif(shutil.which("lceda-pro") is None,

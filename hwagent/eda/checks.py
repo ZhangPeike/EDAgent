@@ -1,14 +1,13 @@
 """Editor verdicts: ERC, DRC, DFM, netlist comparison, ratlines."""
 from __future__ import annotations
 
-import json
-
 from .base import EdaCheckResult
 
 CHECK_JS = r"""
 const res = { erc_ok: null, erc_rules: [], erc_count: 0,
               drc_ok: null, drc_count: 0, drc_details: [],
-              dfm_ok: null, dfm_error: null, rats: [], pads: {}, errors: [] };
+              dfm_ok: null, dfm_error: null, rats: null, pads: null,
+              errors: [] };
 try {
   const schs = await eda.dmt_Schematic.getAllSchematicsInfo();
   const sch = schs[0];
@@ -40,8 +39,19 @@ try {
     }
   }
   res.drc_count = count;
-  const rats = await eda.pcb_Document.getRatlines();
-  res.rats = (rats.items || []).map(r => r.net);
+  // getRatlines is paginated (default 200); read every page so no ratline is
+  // hidden on a larger board (same loop as pcbgen/emit.py).
+  const allRats = [];
+  let ratCursor = null, moreRats = true;
+  for (let i = 0; i < 50 && moreRats; i++) {
+    const page = await eda.pcb_Document.getRatlines(
+      ratCursor ? { limit: 200, cursor: ratCursor } : { limit: 200 });
+    allRats.push(...((page && page.items) || []));
+    moreRats = !!(page && page.hasMore && page.nextCursor);
+    ratCursor = (page && page.nextCursor) || null;
+  }
+  res.rats = allRats.map(r => r.net);
+  res.pads = {};
   const ids = await eda.pcb_PrimitiveComponent.getAllPrimitiveId();
   for (const id of (ids || [])) {
     const c = await eda.pcb_PrimitiveComponent.get(id);
@@ -54,7 +64,13 @@ try {
   }
   try {
     const dfm = await eda.pcb_Dfm.checkDfm({});
-    res.dfm_ok = !(dfm && dfm.issues && dfm.issues.length);
+    // Only trust a well-formed verdict. A null/{} result or one without an
+    // `issues` array must stay unverified rather than silently pass.
+    if (dfm && Array.isArray(dfm.issues)) {
+      res.dfm_ok = dfm.issues.length === 0;
+    } else {
+      res.dfm_error = 'DFM 返回结果不可识别';
+    }
   } catch (e) { res.dfm_error = String(e).slice(0, 160); }
 } catch (e) { res.errors.push('drc: ' + String(e).slice(0, 160)); }
 return res;
@@ -65,35 +81,83 @@ def _expected_pads(board_doc: dict) -> dict[str, dict[str, str]]:
     out: dict[str, dict[str, str]] = {}
     for net, members in (board_doc.get("nets") or {}).items():
         for m in members:
-            ref, pin = m.split(".", 1)
+            ref, sep, pin = str(m).partition(".")
+            if not sep or not pin:
+                continue
             out.setdefault(ref, {})[pin] = net
     return out
+
+
+def _errors(raw: dict, prefix: str) -> list[dict]:
+    return [{"error": e} for e in (raw.get("errors") or [])
+            if str(e).startswith(prefix)]
+
+
+def _compare_netlist(board_doc: dict, actual) -> tuple[str, list[dict]]:
+    """Bidirectional board-vs-PCB comparison.
+
+    Fails on any expected/actual net mismatch, on PCB copper tied to a net that
+    the board model does not declare (spurious/NC shorts), and on a PCB part
+    that has no board-model instance. A missing PCB pad map is unverified.
+    """
+    if actual is None:
+        return "unverified", [{"reason": "PCB 焊盘数据不可用"}]
+    expected = _expected_pads(board_doc)
+    instances = board_doc.get("instances") or {}
+    mismatches: list[dict] = []
+    for ref in sorted(set(expected) | set(actual)):
+        if ref not in instances:
+            mismatches.append({"ref": ref,
+                               "reason": "PCB 器件不在板模型中"})
+            continue
+        exp_pins = expected.get(ref) or {}
+        act_pins = actual.get(ref) or {}
+        for pin, net in exp_pins.items():
+            got = act_pins.get(pin)
+            if got != net:
+                mismatches.append({"ref": ref, "pin": pin,
+                                   "expected": net, "actual": got})
+        for pin, net in act_pins.items():
+            if pin in exp_pins:
+                continue
+            if net:  # unconnected/NC pads are allowed
+                mismatches.append({"ref": ref, "pin": pin, "actual": net,
+                                   "reason": "PCB 焊盘网络不在板模型中"})
+    return ("fail" if mismatches else "pass"), mismatches[:20]
 
 
 def run_eda_checks(adapter, eda, board_doc: dict) -> list[EdaCheckResult]:
     raw = adapter.invoke(eda.session, CHECK_JS, timeout_ms=300_000)
     checks: list[EdaCheckResult] = []
-    checks.append(EdaCheckResult("eda_erc", bool(raw.get("erc_ok")),
-                                 [{"rules": raw.get("erc_rules") or [],
-                                   "count": raw.get("erc_count", 0)}]))
-    checks.append(EdaCheckResult("eda_drc", bool(raw.get("drc_ok")),
-                                 raw.get("drc_details") or []))
+    checks.append(EdaCheckResult(
+        "eda_erc", bool(raw.get("erc_ok")),
+        [{"rules": raw.get("erc_rules") or [],
+          "count": raw.get("erc_count", 0)}] + _errors(raw, "erc:")))
+    checks.append(EdaCheckResult(
+        "eda_drc", bool(raw.get("drc_ok")),
+        (raw.get("drc_details") or []) + _errors(raw, "drc:")))
     if raw.get("dfm_ok") is None:
-        checks.append(EdaCheckResult("eda_dfm", None,
-                                     [{"reason": raw.get("dfm_error") or "DFM 不可用"}]))
+        checks.append(EdaCheckResult(
+            "eda_dfm", None,
+            [{"reason": raw.get("dfm_error") or "DFM 不可用"}]
+            + _errors(raw, "drc:")))
     else:
         checks.append(EdaCheckResult("eda_dfm", bool(raw["dfm_ok"])))
-    expected = _expected_pads(board_doc)
-    actual = raw.get("pads") or {}
-    mismatches = []
-    for ref, pins in expected.items():
-        for pin, net in pins.items():
-            got = (actual.get(ref) or {}).get(pin)
-            if got != net:
-                mismatches.append({"ref": ref, "pin": pin,
-                                   "expected": net, "actual": got})
-    checks.append(EdaCheckResult("eda_netlist_compare", not mismatches,
-                                 mismatches[:20]))
-    checks.append(EdaCheckResult("eda_ratlines", not raw.get("rats"),
-                                 [{"rats": raw.get("rats") or []}]))
+
+    netlist_status, netlist_details = _compare_netlist(board_doc,
+                                                       raw.get("pads"))
+    checks.append(EdaCheckResult(
+        "eda_netlist_compare",
+        None if netlist_status == "unverified" else netlist_status == "pass",
+        netlist_details + (_errors(raw, "drc:") if netlist_status == "unverified"
+                           else [])))
+
+    rats = raw.get("rats")
+    if rats is None:
+        checks.append(EdaCheckResult(
+            "eda_ratlines", None,
+            [{"reason": "飞线数据不可用"}] + _errors(raw, "drc:")))
+    else:
+        checks.append(EdaCheckResult("eda_ratlines", not rats,
+                                     [{"rats": rats}] if rats else []))
     return checks

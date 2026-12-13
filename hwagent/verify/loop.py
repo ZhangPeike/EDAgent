@@ -103,6 +103,9 @@ def _persist_cost_repair(project: Project, board_doc: dict,
         inst["mpn"] = part["mpn"]
         inst["package"] = part["package"]
         inst["value"] = part.get("value") or part["mpn"]
+        # Drop stale cached electrical metadata so checks parse the new value.
+        inst.pop("value_ohm", None)
+        inst.pop("value_nF", None)
         if part.get("device_uuid"):
             inst["device_uuid"] = part["device_uuid"]
         else:

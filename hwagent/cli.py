@@ -196,7 +196,12 @@ def cmd_verify(args) -> int:
     catalog_path = args.catalog or cfg.parts_catalog
     rules = args.rules or [cfg.rules_dir]
     catalog = Catalog.load(catalog_path)
-    loaded_rules = loader.load_rules(rules)
+    try:
+        loaded_rules = loader.load_rules(rules)
+        rule_stats = {"loaded": len(loaded_rules),
+                      "executable": len(loader.executable_rules(loaded_rules))}
+    except Exception:  # noqa: BLE001 - malformed rules must not break reporting
+        rule_stats = {}
     result = verify_project(project, rules, catalog)
     project.write_json("verify.json", result.to_dict())
     board = project.read_doc("board")
@@ -206,9 +211,7 @@ def cmd_verify(args) -> int:
                          verify=result.to_dict(), board=board, ledger=ledger,
                          bom=selection.bom(),
                          assumptions=board.get("assumptions", []),
-                         rule_stats={
-                             "loaded": len(loaded_rules),
-                             "executable": len(loader.executable_rules(loaded_rules))})
+                         rule_stats=rule_stats)
     atomic_write_text(project.path("report"), html)
     _emit(result.to_dict(), args.json,
           lambda p: print(json.dumps(p, ensure_ascii=False, indent=2)))

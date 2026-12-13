@@ -165,7 +165,10 @@ def test_cost_repair_persists_to_board(tmp_path, monkeypatch):
     out = loop_mod.verify_project(p, [str(RULES)], CAT, selection=original)
 
     assert out.repairs and any(r["kind"] == "swap_part" for r in out.repairs)
-    assert p.read_doc("board")["instances"]["R4"]["lcsc"] == "C4046643"
+    r4 = p.read_doc("board")["instances"]["R4"]
+    assert r4["lcsc"] == "C4046643"
+    assert r4["value"] == "100"
+    assert "value_ohm" not in r4
     assert out.final_selection.parts["R4"].part["lcsc"] == "C4046643"
 
 
@@ -178,10 +181,26 @@ def test_repair_cost_swaps_to_cheaper_alternative():
                  "mpn": "EXP", "package": "SOIC-8", "price_cny": 5.0,
                  "price_source": "estimate"}
     cheap = {"key": "cheap", "lcsc": "C1001", "kind": "ic",
-             "mpn": "CHEAP", "package": "SOIC-8", "price_cny": 1.0,
-             "price_source": "estimate"}
+             "mpn": "CHEAP", "value": "CHEAP", "package": "SOIC-8",
+             "price_cny": 1.0, "price_source": "estimate"}
     sel = Selection({"U1": SelectedPart(PartReq("U1", "exp", "ic"),
                                         expensive, [cheap])})
     out = repair_cost(sel, 1.5)
     assert out is not None
     assert out.parts["U1"].part["lcsc"] == "C1001"
+
+
+def test_repair_cost_skips_alternative_without_value():
+    from hwagent.circuits.base import PartReq
+    from hwagent.parts.selector import SelectedPart, Selection
+    from hwagent.verify.repairs import repair_cost
+
+    expensive = {"key": "exp", "lcsc": "C1000", "kind": "ic",
+                 "mpn": "EXP", "value": "EXP", "package": "SOIC-8",
+                 "price_cny": 5.0, "price_source": "estimate"}
+    unparseable = {"key": "cheap", "lcsc": "C1001", "kind": "ic",
+                   "mpn": "CHEAP", "package": "SOIC-8", "price_cny": 1.0,
+                   "price_source": "estimate"}
+    sel = Selection({"U1": SelectedPart(PartReq("U1", "exp", "ic"),
+                                        expensive, [unparseable])})
+    assert repair_cost(sel, 1.5) is None

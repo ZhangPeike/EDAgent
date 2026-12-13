@@ -37,7 +37,7 @@ def repair_cost(selection: Selection, limit_cny: float) -> Selection | None:
                            key=lambda kv: -kv[1].part.get("price_cny", 0)):
         current = sel.part.get("price_cny", 0)
         cheaper = [a for a in sel.alternatives
-                   if a.get("price_cny") is not None
+                   if a.get("price_cny") is not None and a.get("value")
                    and a["price_cny"] < current]
         if cheaper:
             best = sorted(cheaper, key=lambda p: (p["price_cny"], p["lcsc"]))[0]

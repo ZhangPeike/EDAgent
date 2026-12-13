@@ -65,6 +65,7 @@
     },
     "res_68r_0805": {
       "key": "res_68r_0805", "lcsc": "C229241", "mpn": "AC0805JR-0768RL",
+      "value": "68",
       "name": "68Ω ±5% 0805", "kind": "resistor", "package": "0805",
       "pins": ["1","2"], "pin_map": {"1":"1","2":"2"},
       "device_uuid": "2a1905bb5ac542d7ace104c604ae6180",
@@ -75,6 +76,7 @@
     },
     "res_100r_0805": {
       "key": "res_100r_0805", "lcsc": "C4046643", "mpn": "RC0805FR-13100RL",
+      "value": "100",
       "name": "100Ω ±1% 0805", "kind": "resistor", "package": "0805",
       "pins": ["1","2"], "pin_map": {"1":"1","2":"2"},
       "device_uuid": "cdc3529924f342f6b70a2bd9cf221713",
@@ -85,6 +87,7 @@
     },
     "res_150r_0805": {
       "key": "res_150r_0805", "lcsc": "C380887", "mpn": "SYLE0805JN150RP",
+      "value": "150",
       "name": "150Ω ±5% 0805", "kind": "resistor", "package": "0805",
       "pins": ["1","2"], "pin_map": {"1":"1","2":"2"},
       "device_uuid": "07f6dfec014d41aa983f92b8aee1f2c9",
@@ -95,6 +98,7 @@
     },
     "res_2k4_0805": {
       "key": "res_2k4_0805", "lcsc": "C325860", "mpn": "RMC08052.4K5%N",
+      "value": "2.4k",
       "name": "2.4kΩ ±5% 0805", "kind": "resistor", "package": "0805",
       "pins": ["1","2"], "pin_map": {"1":"1","2":"2"},
       "device_uuid": "9c43490d67d94a089bb110eed856be26",
@@ -105,6 +109,7 @@
     },
     "res_5k1_0805": {
       "key": "res_5k1_0805", "lcsc": "C269748", "mpn": "RMC08055.1K1%N",
+      "value": "5.1k",
       "name": "5.1kΩ ±1% 0805", "kind": "resistor", "package": "0805",
       "pins": ["1","2"], "pin_map": {"1":"1","2":"2"},
       "device_uuid": "0ccaeef8c1ae431098ad1a57e2f5f352",
@@ -115,6 +120,7 @@
     },
     "res_10k_0805": {
       "key": "res_10k_0805", "lcsc": "C269742", "mpn": "RMC080510K1%N",
+      "value": "10k",
       "name": "10kΩ ±1% 0805", "kind": "resistor", "package": "0805",
       "pins": ["1","2"], "pin_map": {"1":"1","2":"2"},
       "device_uuid": "f1a2111e4a5342f28f84fd4c297ea099",
@@ -125,6 +131,7 @@
     },
     "res_100k_0805": {
       "key": "res_100k_0805", "lcsc": "C17407", "mpn": "0805W8F1003T5E",
+      "value": "100k",
       "name": "100kΩ ±1% 0805", "kind": "resistor", "package": "0805",
       "pins": ["1","2"], "pin_map": {"1":"1","2":"2"},
       "device_uuid": "cc23429f5a564cbea3eb53750a9d4ee2",
@@ -135,6 +142,7 @@
     },
     "res_1m5_0805": {
       "key": "res_1m5_0805", "lcsc": "C229151", "mpn": "AC0805JR-071M5L",
+      "value": "1.5M",
       "name": "1.5MΩ ±5% 0805", "kind": "resistor", "package": "0805",
       "pins": ["1","2"], "pin_map": {"1":"1","2":"2"},
       "device_uuid": "e320488a0a334cf8a7d6eba36a49200d",
@@ -145,6 +153,7 @@
     },
     "cap_100nf_0805": {
       "key": "cap_100nf_0805", "lcsc": "C161112", "mpn": "GCG21BR91H104KA03L",
+      "value": "100nF",
       "name": "100nF 50V 0805", "kind": "cap", "package": "0805",
       "pins": ["1","2"], "pin_map": {"1":"1","2":"2"},
       "device_uuid": "70e92db2fad543578a5ffbd366bb0c61",
@@ -155,6 +164,7 @@
     },
     "cap_1uf_0805": {
       "key": "cap_1uf_0805", "lcsc": "C141772", "mpn": "CT41G-0805-2X1-50V-1uF-K",
+      "value": "1uF",
       "name": "1uF 50V 0805", "kind": "cap", "package": "0805",
       "pins": ["1","2"], "pin_map": {"1":"1","2":"2"},
       "device_uuid": "38a2a254e816493eaf107e20ba91efc0",
@@ -165,6 +175,7 @@
     },
     "led_red_0805": {
       "key": "led_red_0805", "lcsc": "C2295", "mpn": "KT-0805R",
+      "value": "red",
       "name": "红色 LED 0805", "kind": "led", "package": "0805",
       "pins": ["1","2"], "pin_map": {"A":"1","K":"2"},
       "device_uuid": "1d7a0591eee2425b90fe439ede815318",
@@ -175,6 +186,7 @@
     },
     "rgb_led_0606": {
       "key": "rgb_led_0606", "lcsc": "C5162234", "mpn": "E6C0606RGYC3UDA",
+      "value": "RGB",
       "name": "0606 全彩 RGB LED 4P", "kind": "led", "package": "LED-SMD-4P",
       "pins": ["1","2","3","4"],
       "pin_map": {"ANODE":"2","K1":"1","K2":"3","K3":"4"},

@@ -28,6 +28,18 @@ class UsageError(HwagentError):
     exit_code = 2
 
 
+class UnsupportedRequest(HwagentError):
+    """A request outside the supported circuit/interface envelope -> exit 1."""
+
+
+class DesignError(HwagentError):
+    """The deterministic design build produced an invalid board -> exit 1."""
+
+
+class VerifyError(HwagentError):
+    """Verification failed -> exit 1."""
+
+
 class NotImplementedInSlice(HwagentError):
     """A §9 command that this slice does not implement yet."""
 

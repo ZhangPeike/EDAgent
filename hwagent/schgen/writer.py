@@ -32,7 +32,8 @@ def _format_failed(v) -> bool:
     the gate.
     """
     if not isinstance(v, dict):
-        return False
+        # Match the PCB gate: an unreadable verdict is not a pass.
+        return True
     if v.get("ok") is False:
         return True
     if v.get("errors"):

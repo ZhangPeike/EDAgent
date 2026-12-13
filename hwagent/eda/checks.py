@@ -7,7 +7,7 @@ CHECK_JS = r"""
 const res = { erc_ok: null, erc_rules: [], erc_count: 0,
               drc_ok: null, drc_count: 0, drc_details: [], drc_groups: {},
               dfm_ok: null, dfm_error: null, rats: null, pads: null,
-              errors: [] };
+              parts: null, errors: [] };
 try {
   const schs = await eda.dmt_Schematic.getAllSchematicsInfo();
   const sch = schs[0];
@@ -63,10 +63,22 @@ try {
   }
   res.rats = allRats.map(r => r.net);
   res.pads = {};
+  // Component identity (LCSC + footprint/name) is compared against the board
+  // model so a cost swap persisted to board.yaml but not to the PCB cannot
+  // pass silently.
+  res.parts = {};
   const ids = await eda.pcb_PrimitiveComponent.getAllPrimitiveId();
   for (const id of (ids || [])) {
     const c = await eda.pcb_PrimitiveComponent.get(id);
     const ref = c.getState_Designator();
+    let supplierId = null, footprint = null, name = null;
+    try { supplierId = c.getState_SupplierId ? c.getState_SupplierId() : null; }
+    catch (e) {}
+    try { footprint = c.getState_Footprint ? c.getState_Footprint() : null; }
+    catch (e) {}
+    try { name = c.getState_Name ? c.getState_Name() : null; }
+    catch (e) {}
+    res.parts[ref] = { supplierId, footprint, name };
     const pins = await eda.pcb_PrimitiveComponent.getAllPinsByPrimitiveId(id);
     res.pads[ref] = {};
     for (const p of (pins || [])) {
@@ -104,17 +116,39 @@ def _errors(raw: dict, prefix: str) -> list[dict]:
             if str(e).startswith(prefix)]
 
 
-def _compare_netlist(board_doc: dict, actual) -> tuple[str, list[dict]]:
+def _supplier_id(value) -> str | None:
+    """Normalise the editor's supplier id field to a plain LCSC string.
+
+    The editor may return a string or an object depending on the build; read
+    the common key names and fail closed (``None``) on anything unrecognised.
+    """
+    if isinstance(value, dict):
+        for key in ("supplierId", "supplier_id", "id", "lcsc", "value", "name"):
+            if value.get(key):
+                return str(value[key]).strip()
+        return None
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _compare_netlist(board_doc: dict, actual, parts=None
+                     ) -> tuple[str, list[dict]]:
     """Bidirectional board-vs-PCB comparison.
 
     Fails on any expected/actual net mismatch, on PCB copper tied to a net that
     the board model does not declare (spurious/NC shorts), and on a PCB part
-    that has no board-model instance. A missing PCB pad map is unverified.
+    that has no board-model instance. Every board instance carrying an LCSC
+    must also exist on the PCB with the same ``supplierId``: a cost swap
+    persisted to board.yaml but not to the PCB must not pass. A missing PCB
+    pad map is unverified.
     """
     if actual is None:
         return "unverified", [{"reason": "PCB 焊盘数据不可用"}]
     expected = _expected_pads(board_doc)
     instances = board_doc.get("instances") or {}
+    identity = parts if isinstance(parts, dict) else {}
     mismatches: list[dict] = []
     for ref in sorted(set(expected) | set(actual)):
         if ref not in instances:
@@ -134,6 +168,24 @@ def _compare_netlist(board_doc: dict, actual) -> tuple[str, list[dict]]:
             if net:  # unconnected/NC pads are allowed
                 mismatches.append({"ref": ref, "pin": pin, "actual": net,
                                    "reason": "PCB 焊盘网络不在板模型中"})
+    # Component identity: board lcsc must be what the PCB carries. This is the
+    # independent guard against a cost-repair swap that only reached board.yaml.
+    for ref, inst in instances.items():
+        if not isinstance(inst, dict):
+            continue
+        lcsc = inst.get("lcsc")
+        if not lcsc:
+            continue
+        part = identity.get(ref)
+        if not isinstance(part, dict):
+            mismatches.append({"ref": ref, "lcsc": lcsc,
+                               "reason": "PCB 上缺少该器件"})
+            continue
+        got = _supplier_id(part.get("supplierId"))
+        if got != str(lcsc).strip():
+            mismatches.append({"ref": ref, "expected_lcsc": lcsc,
+                               "actual_lcsc": got,
+                               "reason": "PCB 器件料号与板模型不一致"})
     return ("fail" if mismatches else "pass"), mismatches[:20]
 
 
@@ -160,6 +212,9 @@ def _drc_error_counts(raw: dict) -> tuple[int, int]:
         netlist = other = 0
         for name, n in groups.items():
             if isinstance(n, bool) or not isinstance(n, (int, float)):
+                # A malformed count must not read as zero: count it as a real
+                # (non-netlist) error so the DRC cannot pass silently.
+                other += 1
                 continue
             if _is_netlist_error(name):
                 netlist += int(n)
@@ -228,8 +283,8 @@ def run_eda_checks(adapter, eda, board_doc: dict) -> list[EdaCheckResult]:
     else:
         checks.append(EdaCheckResult("eda_dfm", bool(raw["dfm_ok"])))
 
-    netlist_status, netlist_details = _compare_netlist(board_doc,
-                                                       raw.get("pads"))
+    netlist_status, netlist_details = _compare_netlist(
+        board_doc, raw.get("pads"), raw.get("parts"))
     checks.append(EdaCheckResult(
         "eda_netlist_compare",
         None if netlist_status == "unverified" else netlist_status == "pass",

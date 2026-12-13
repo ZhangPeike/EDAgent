@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "hwagent"
 version = "0.1.0"
-description = "HardwareAgent Slice 2A: deterministic planning core + trusted knowledge base + rules engine + RAG text layer"
+description = "HardwareAgent Slice 2B: EDA execution layer (schematic/PCB generation, editor verify, incremental revision) on the deterministic planning core"
 requires-python = ">=3.10"
 dependencies = [
     "pyyaml>=6",

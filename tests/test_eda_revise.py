@@ -15,8 +15,9 @@ import pytest
 from hwagent.config import Config
 from hwagent.eda.base import EdaError
 from hwagent.eda.revise import (A4_H, A4_W, SYM_MARGIN, _box, _overlap,
-                                _place_added_pcb, _place_added_symbols,
-                                _usb_keepouts, patch_eda)
+                                _p2_start_index, _place_added_pcb,
+                                _place_added_symbols, _usb_keepouts,
+                                patch_eda)
 from hwagent.parts.catalog import Catalog
 from hwagent.pcbgen.placer import place
 from hwagent.pcbgen.sizes import package_size_mil
@@ -162,11 +163,15 @@ class FakeReviseAdapter:
             return {"state": "completed", "rats": [], "errors": [],
                     "createdKeepouts": len(job.get("keepouts") or [])}
         if "sch_Drc.check" in js:
+            parts = {ref: {"supplierId": inst.get("lcsc")}
+                     for ref, inst in (self.board.get("instances") or {}).items()
+                     if isinstance(inst, dict) and inst.get("lcsc")}
             return {"erc_ok": True, "erc_errors": 0, "erc_rules": [],
                     "erc_count": 0, "erc_warnings": 0, "drc_ok": True,
                     "drc_count": 0, "drc_details": [], "drc_groups": {},
                     "dfm_ok": None, "dfm_error": "private build only",
-                    "rats": [], "pads": self._pads(), "errors": []}
+                    "rats": [], "pads": self._pads(), "parts": parts,
+                    "errors": []}
         if "getAllPinsByPrimitiveId" in js:
             return {"pads": list(_USB_PADS), "errors": []}
         return {}
@@ -263,6 +268,17 @@ def test_added_symbols_continue_after_existing_p2_index(boards):
     for x, y in buttons.values():
         assert SYM_MARGIN <= x <= A4_W - SYM_MARGIN
         assert SYM_MARGIN <= y <= A4_H - SYM_MARGIN
+
+
+def test_p2_start_index_counts_symbols_not_stubs():
+    """16 stub entries from 6 refs must seed the next symbol at index 6."""
+    old_map = []
+    for i in range(16):
+        old_map.append({"ref": f"R{i % 6}", "pin": str(i), "page": "P2"})
+    # Entries on the base page and unrelated dicts do not consume P2 slots.
+    old_map.append({"ref": "U1", "pin": "4", "page": "P1"})
+    old_map.append("not-a-dict")
+    assert _p2_start_index(old_map) == 6
 
 
 def test_added_symbols_fail_when_p2_has_no_slot(boards):

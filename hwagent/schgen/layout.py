@@ -9,6 +9,9 @@ KIND_ORDER = {"connector": 0, "ic": 1, "mosfet": 2, "switch": 3,
 # A4 landscape source coordinates are roughly 1169 x 827 (10 mil units);
 # stay well inside the sheet so DRC does not report OBJECTOUTSIDESHEET.
 COLS = 4
+ROWS = 4
+# 4 columns x 4 rows is the largest grid the A4 sheet can hold with margins.
+SLOTS = COLS * ROWS
 X0, Y0 = 140, 650
 DX, DY = 250, 180
 
@@ -26,6 +29,9 @@ def layout_schematic(board_doc: dict, runtime_parts) -> dict:
     instances = board_doc.get("instances") or {}
     refs = sorted(instances, key=lambda r: (KIND_ORDER.get(
         instances[r].get("kind"), 9), r))
+    if len(refs) > SLOTS:
+        raise EdaError(
+            f"原理图器件数 {len(refs)} 超出单页 A4 的 {SLOTS} 个槽位")
     parts = []
     for i, ref in enumerate(refs):
         inst = instances[ref]

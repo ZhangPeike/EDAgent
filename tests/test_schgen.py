@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 from pathlib import Path
 
@@ -76,6 +77,29 @@ def test_layout_fails_closed_when_lcsc_has_no_runtime_part():
         layout_schematic(board, FakeParts())
 
 
+def test_format_gate_non_dict_fails_closed():
+    from hwagent.schgen.writer import _format_failed
+
+    assert _format_failed(None) is True
+    assert _format_failed(["ok"]) is True
+    assert _format_failed("ok") is True
+    assert _format_failed({"ok": True, "errors": []}) is False
+
+
+def test_layout_fails_closed_over_16_slots():
+    from hwagent.eda.base import EdaError
+
+    class AnyParts:
+        def __getitem__(self, k):
+            return {"lcsc": k, "mpn": "X", "library_uuid": "LIB",
+                    "symbol_name": "X"}
+
+    instances = {f"R{i}": {"kind": "resistor", "lcsc": "C1"}
+                 for i in range(17)}
+    with pytest.raises(EdaError, match="槽位"):
+        layout_schematic({"instances": instances, "nets": {}}, AnyParts())
+
+
 def test_unconnected_pin_is_not_masked_as_nc():
     # A pin that is neither in a net nor in nc_pins must not be added to the
     # applied NC set; the emitter reports it as an error instead.
@@ -101,8 +125,9 @@ def test_unconnected_pin_is_not_masked_as_nc():
     assert "'unconnected ' + member" in js
 
 
-@pytest.mark.skipif(shutil.which("lceda-pro") is None,
-                    reason="嘉立创EDA CLI 未安装")
+@pytest.mark.skipif(shutil.which("lceda-pro") is None
+                    or os.environ.get("HWAGENT_EDA") == "0",
+                    reason="嘉立创EDA CLI 未安装或 HWAGENT_EDA=0")
 def test_write_schematic_live(tmp_path):
     from hwagent.eda.lceda import LcedaAdapter
     from hwagent.eda.parts import resolve_parts

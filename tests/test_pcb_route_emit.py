@@ -1,4 +1,5 @@
 import json
+import os
 import re
 import shutil
 from pathlib import Path
@@ -25,6 +26,16 @@ def _board():
     design = build_circuit("ne555_blinker_v1", spec)
     sel = select(design.parts, CAT)
     return build_netlist(spec, design, sel, CAT).board_doc
+
+
+def _usb_pads():
+    """Minimal USB-C pad map so the fallback keepout gate has geometry."""
+    return [
+        {"ref": "J1", "pin": "1", "x": -530.8, "y": 97.4,
+         "w": 23.62, "h": 51.18, "net": "GND"},
+        {"ref": "J1", "pin": "2", "x": -190.3, "y": -97.4,
+         "w": 23.62, "h": 51.18, "net": "+5V"},
+    ]
 
 
 def _job(js: str) -> dict:
@@ -136,6 +147,17 @@ def test_usb_keepouts_computed_from_returned_pads():
     assert _usb_keepouts({"instances": {"U1": {"package": "SOIC-8"}}}, pads) == []
 
 
+def test_usb_keepouts_fail_closed_when_usb_ref_has_no_pads():
+    from hwagent.eda.base import EdaError
+    from hwagent.pcbgen.writer import _usb_keepouts
+
+    board = {"instances": {"J1": {"package": "USB-C-SMD"}}}
+    with pytest.raises(EdaError, match="USB"):
+        _usb_keepouts(board, [])
+    with pytest.raises(EdaError, match="USB"):
+        _usb_keepouts(board, [{"ref": "U1", "x": 0, "y": 0}])
+
+
 def test_usb_gap_keepouts_block_narrow_inter_pad_gaps():
     """A 7.9 mil shell/VBUS gap is narrower than any track + clearance."""
     from hwagent.pcbgen.writer import _usb_gap_keepouts
@@ -213,7 +235,7 @@ def test_route_and_emit_fallback_reports_leftover_rats(monkeypatch):
         session = "s"
 
     adapter = FakeAdapter()
-    out = w.route_and_emit(adapter, FakeEda(), board, [], {},
+    out = w.route_and_emit(adapter, FakeEda(), board, _usb_pads(), {},
                            allow_editor_fallback=True)
     assert out["used_editor_fallback"] is True
     assert out["rats"] == ["CAP"]
@@ -248,7 +270,7 @@ def test_route_and_emit_raises_when_autoroute_does_not_complete(
         session = "s"
 
     with pytest.raises(EdaError):
-        w.route_and_emit(FakeAdapter(), FakeEda(), board, [], {},
+        w.route_and_emit(FakeAdapter(), FakeEda(), board, _usb_pads(), {},
                          allow_editor_fallback=True)
 
 
@@ -305,8 +327,9 @@ def test_route_and_emit_accepts_netlist_doc(monkeypatch):
                    "rats": [], "unrouted": [], "used_editor_fallback": False}
 
 
-@pytest.mark.skipif(shutil.which("lceda-pro") is None,
-                    reason="嘉立创EDA CLI 未安装")
+@pytest.mark.skipif(shutil.which("lceda-pro") is None
+                    or os.environ.get("HWAGENT_EDA") == "0",
+                    reason="嘉立创EDA CLI 未安装或 HWAGENT_EDA=0")
 def test_route_and_emit_live(tmp_path):
     from hwagent.eda.lceda import LcedaAdapter
     from hwagent.eda.parts import resolve_parts

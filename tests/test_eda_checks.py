@@ -31,10 +31,16 @@ def _raw_for(board, **overrides):
             ref, sep, pin = m.partition(".")
             if sep and pin:
                 pads.setdefault(ref, {})[pin] = net
+    # The PCB identity map mirrors the board's LCSC assignments so the default
+    # payload passes; a mismatch test overrides ``parts`` explicitly.
+    parts = {}
+    for ref, inst in (board.get("instances") or {}).items():
+        if isinstance(inst, dict) and inst.get("lcsc"):
+            parts[ref] = {"supplierId": inst["lcsc"]}
     raw = {"erc_ok": True, "erc_rules": [], "erc_count": 0,
            "drc_ok": True, "drc_count": 0, "drc_details": [],
            "dfm_ok": None, "dfm_error": "private build only",
-           "rats": [], "pads": pads, "errors": []}
+           "rats": [], "pads": pads, "parts": parts, "errors": []}
     raw.update(overrides)
     return raw
 
@@ -85,6 +91,27 @@ def test_netlist_spurious_copper_and_unknown_ref_fail():
     assert result.status() == "fail"
     text = " ".join(str(d) for d in result.details)
     assert "U1" in text and "U2" in text
+
+
+def test_component_supplier_mismatch_fails():
+    """A cost swap persisted only to board.yaml must fail the PCB compare."""
+    board = {"instances": {"R4": {"lcsc": "C25744"}},
+             "nets": {"GND": ["R4.1"]}}
+    raw = _raw_for(board,
+                   parts={"R4": {"supplierId": "C4046643"}})
+    checks = {c.name: c for c in run_eda_checks(Fake(raw), Eda(), board)}
+    result = checks["eda_netlist_compare"]
+    assert result.status() == "fail"
+    text = " ".join(str(d) for d in result.details)
+    assert "R4" in text and "C25744" in text and "C4046643" in text
+
+
+def test_component_missing_on_pcb_fails():
+    board = {"instances": {"R4": {"lcsc": "C25744"}},
+             "nets": {"GND": ["R4.1"]}}
+    raw = _raw_for(board, parts={})
+    checks = {c.name: c for c in run_eda_checks(Fake(raw), Eda(), board)}
+    assert checks["eda_netlist_compare"].status() == "fail"
 
 
 def test_netlist_error_alone_is_known_and_drc_passes():
@@ -153,6 +180,17 @@ def test_drc_groups_summary_uncaps_netlist_count():
     known = next(d for d in checks["eda_netlist_error"].details
                  if isinstance(d, dict) and "known_headless_netlist_error" in d)
     assert known["known_headless_netlist_error"] == 60
+
+
+def test_drc_non_numeric_group_is_an_other_error():
+    """A malformed group count must not read as a clean DRC."""
+    board = {"instances": {}, "nets": {}}
+    raw = _raw_for(board, drc_ok=True, drc_count=0,
+                   drc_details=[],
+                   drc_groups={"Clearance": "many"})
+    checks = {c.name: c for c in run_eda_checks(Fake(raw), Eda(), board)}
+    assert checks["eda_drc"].status() == "fail"
+    assert "eda_netlist_error" not in checks
 
 
 def test_dfm_without_wellformed_verdict_is_unverified():

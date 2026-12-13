@@ -1,4 +1,5 @@
 import copy
+import os
 import shutil
 from dataclasses import replace
 from pathlib import Path
@@ -138,8 +139,9 @@ def test_format_gate_top_level_errors_even_with_problems():
                            "problems": problems}) is True
 
 
-@pytest.mark.skipif(shutil.which("lceda-pro") is None,
-                    reason="嘉立创EDA CLI 未安装")
+@pytest.mark.skipif(shutil.which("lceda-pro") is None
+                    or os.environ.get("HWAGENT_EDA") == "0",
+                    reason="嘉立创EDA CLI 未安装或 HWAGENT_EDA=0")
 def test_write_pcb_live(tmp_path):
     from hwagent.eda.lceda import LcedaAdapter
     from hwagent.eda.parts import resolve_parts

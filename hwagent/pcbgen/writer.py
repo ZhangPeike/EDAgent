@@ -198,6 +198,13 @@ def _usb_keepouts(board_doc: dict, pads: list[dict]) -> list[dict]:
                 (float(pad["x"]), float(pad["y"])))
         except (KeyError, TypeError, ValueError):
             continue
+    # Mirror the revision path: a USB connector with no pad geometry would
+    # silently ship without a body keepout, so fail closed instead.
+    missing = sorted(usb_refs - set(points))
+    if missing:
+        raise EdaError(
+            "USB 连接器焊盘数据缺失（" + ", ".join(missing)
+            + "），无法生成本体禁布区")
     keepouts: list[dict] = []
     for ref in sorted(points):
         xs = [p[0] for p in points[ref]]

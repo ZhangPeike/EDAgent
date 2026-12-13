@@ -20,7 +20,7 @@ from pathlib import Path
 from ..fsutil import atomic_write_text
 from ..pcbgen.emit import (emit_editor_autoroute_js, pad_geometry,
                            pad_shape_type)
-from ..pcbgen.placer import Placement, place
+from ..pcbgen.placer import EDGE_MARGIN, Placement, place
 from ..pcbgen.sizes import package_size_mil
 from .base import EdaError, mm_to_mil
 
@@ -303,11 +303,13 @@ for (const c of (JOB.changes || [])) {
   (changeByRef[c.ref] = changeByRef[c.ref] || []).push(c);
 }
 if (Object.keys(changeByRef).length) {
+  const located = {};
   const ids = await eda.pcb_PrimitiveComponent.getAllPrimitiveId();
   for (const id of (ids || [])) {
     const comp = await eda.pcb_PrimitiveComponent.get(id);
     const ref = comp && comp.getState_Designator ? comp.getState_Designator() : '';
     if (!changeByRef[ref]) continue;
+    located[ref] = located[ref] || new Set();
     const want = {};
     for (const c of changeByRef[ref]) want[String(c.pin)] = c.net;
     const pins = await eda.pcb_PrimitiveComponent.getAllPinsByPrimitiveId(id);
@@ -315,6 +317,7 @@ if (Object.keys(changeByRef).length) {
       const num = String(p.getState_PadNumber());
       const net = want[num];
       if (net === undefined) continue;
+      located[ref].add(num);
       const padId = p.getState_PrimitiveId();
       await eda.pcb_PrimitivePad.modify(padId, { net });
       const pad = await eda.pcb_PrimitivePad.get(padId);
@@ -322,6 +325,16 @@ if (Object.keys(changeByRef).length) {
         res.errors.push('change ' + ref + '.' + num + ' -> ' + net);
       } else {
         res.changed++;
+      }
+    }
+  }
+  // A changed ref/pad that cannot be located leaves stale copper behind; the
+  // pad-net compare catches it too, but report it here explicitly.
+  for (const [ref, changes] of Object.entries(changeByRef)) {
+    for (const c of changes) {
+      const pin = String(c.pin);
+      if (!located[ref] || !located[ref].has(pin)) {
+        res.errors.push('missing ' + ref + '.' + pin);
       }
     }
   }
@@ -398,7 +411,7 @@ def _place_added_pcb(board_before: dict, board_after: dict,
     w = mm_to_mil(outline["width_mm"])
     h = mm_to_mil(outline["height_mm"])
     x0, y0, x1, y1 = -w / 2, -h / 2, w / 2, h / 2
-    margin, edge = 60.0, 20.0
+    margin, edge = 60.0, EDGE_MARGIN
     inner = (x0 + margin, y0 + margin, x1 - margin, y1 - margin)
 
     added = sorted(set(after_instances) - set(before_instances))
@@ -406,8 +419,10 @@ def _place_added_pcb(board_before: dict, board_after: dict,
 
     def _anchored(ref: str, cand: Placement, cw: float, ch: float) -> bool:
         box = _box(cand, cw, ch)
-        fits = (box[0] >= x0 and box[2] <= x1
-                and box[1] >= y0 and box[3] <= y1
+        # Same 20 mil edge clearance as the base placer.
+        fits = (box[0] >= x0 + EDGE_MARGIN and box[2] <= x1 - EDGE_MARGIN
+                and box[1] >= y0 + EDGE_MARGIN
+                and box[3] <= y1 - EDGE_MARGIN
                 and not any(_overlap(box, o) for o in occupied))
         if fits:
             out[ref] = cand
@@ -489,6 +504,18 @@ def _place_added_symbols(board_before: dict, board_after: dict,
     return out
 
 
+def _p2_start_index(old_map: list[dict]) -> int:
+    """Number of distinct symbols already placed on P2.
+
+    ``design_map`` stores one entry per *stub* (ref+pin), so counting entries
+    overcounts symbols and pushes the next revision's placement off the grid.
+    Count unique refs on the added page instead.
+    """
+    return len({e.get("ref") for e in old_map
+                if isinstance(e, dict) and e.get("page") == "P2"
+                and e.get("ref") is not None})
+
+
 def _runtime_align(rp, name: str) -> float:
     value = getattr(rp, name, None)
     if value is None and isinstance(rp, dict):
@@ -560,11 +587,11 @@ def patch_eda(adapter, project_root: Path, eda, board_before: dict,
 
     # A previous revision may already have placed symbols on P2. Continue the
     # deterministic grid after them instead of restarting at index 0 and
-    # stacking new parts on top of the existing ones.
-    p2_count = len([e for e in old_map
-                    if isinstance(e, dict) and e.get("page") == "P2"])
+    # stacking new parts on top of the existing ones. Count symbols (unique
+    # refs), not stub entries: a symbol has one entry per netted pin.
     sym_positions = _place_added_symbols(board_before, board_after,
-                                         runtime_parts, start_index=p2_count)
+                                         runtime_parts,
+                                         start_index=_p2_start_index(old_map))
     add = []
     for ref in added:
         inst = after_instances[ref]
@@ -656,8 +683,10 @@ def patch_eda(adapter, project_root: Path, eda, board_before: dict,
     created = rout.get("createdKeepouts")
     created = int(created) if isinstance(created, (int, float)) \
         and not isinstance(created, bool) else 0
-    if keepouts and created <= 0:
-        raise EdaError("USB 禁布区未实际创建，拒绝在无保护的情况下自动布线")
+    if created != len(keepouts):
+        raise EdaError(
+            f"USB 禁布区未全部创建（{created}/{len(keepouts)}），"
+            "拒绝在无保护的情况下自动布线")
     rats = rout.get("rats") or []
     return {"schematic": out, "pcb": pout, "autoroute": rout,
             "keepouts": keepouts, "keepouts_created": created,

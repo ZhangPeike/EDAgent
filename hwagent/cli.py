@@ -58,11 +58,13 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("project")
     b.add_argument("--json", action="store_true")
 
-    v = sub.add_parser("verify", help="闭环复验（离线检查）")
+    v = sub.add_parser("verify", help="闭环复验（默认驱动嘉立创EDA）")
     v.add_argument("project")
     v.add_argument("--json", action="store_true")
     v.add_argument("--rules", action="append", default=None)
     v.add_argument("--catalog", default=None)
+    v.add_argument("--offline", action="store_true",
+                   help="只运行离线确定性核心，不驱动嘉立创EDA")
 
     r = sub.add_parser("restore", help="回滚到 checkpoint")
     r.add_argument("project")
@@ -190,8 +192,9 @@ def cmd_new(args) -> int:
             print(f"  {c['status']:10s} {c['name']}")
         eda = p.get("eda") or {}
         if eda.get("used_eda"):
-            print(f"EDA: {eda.get('uuid')}  走线 {eda.get('tracks')}  "
-                  f"过孔 {eda.get('vias')}  编辑器回退: "
+            print(f"EDA: {eda.get('uuid')}  自布走线 {eda.get('own_tracks')}  "
+                  f"自布过孔 {eda.get('own_vias')}  总走线 {eda.get('tracks')}  "
+                  f"总过孔 {eda.get('vias')}  编辑器回退: "
                   f"{eda.get('used_editor_fallback')}")
         elif eda.get("degraded"):
             print(f"EDA: 未使用（{eda['degraded']}）")
@@ -237,7 +240,41 @@ def cmd_verify(args) -> int:
                       "executable": len(loader.executable_rules(loaded_rules))}
     except Exception:  # noqa: BLE001 - malformed rules must not break reporting
         rule_stats = {}
-    result = verify_project(project, rules, catalog)
+
+    # Default to driving the editor when the project has an .eprj3 and the CLI
+    # is installed. Only an explicit --offline (or an unavailable adapter)
+    # falls back to deterministic-only checks, and that omission is recorded
+    # in the payload rather than silently downgrading a live-verified project.
+    folder = project.root / "project.eprj3"
+    eda_file = next(folder.glob("*.eprj3"), None) if folder.is_dir() else None
+    offline = bool(getattr(args, "offline", False))
+    adapter = None
+    eda_project = None
+    session = None
+    eda_live = False
+    eda_reason = None
+    try:
+        if offline:
+            eda_reason = "offline"
+        elif eda_file is None:
+            eda_reason = "no_eprj3"
+        else:
+            from .eda.lceda import LcedaAdapter
+            from .eda.project import EdaProject
+            adapter = LcedaAdapter()
+            if not getattr(adapter, "available", False):
+                eda_reason = "adapter_unavailable"
+                adapter = None
+            else:
+                session = adapter.open(eda_file)
+                eda_project = EdaProject(folder, eda_file, "", session, {}, {}, {})
+                eda_live = True
+        result = verify_project(project, rules, catalog,
+                                adapter=adapter, eda_project=eda_project)
+    finally:
+        if session is not None:
+            adapter.close(session)
+
     project.write_json("verify.json", result.to_dict())
     board = project.read_doc("board")
     ledger = project.read_doc("constraints")
@@ -248,7 +285,11 @@ def cmd_verify(args) -> int:
                          assumptions=board.get("assumptions", []),
                          rule_stats=rule_stats)
     atomic_write_text(project.path("report"), html)
-    _emit(result.to_dict(), args.json,
+    payload = result.to_dict()
+    payload["eda"] = eda_live
+    if not eda_live:
+        payload["eda_status"] = eda_reason or "unavailable"
+    _emit(payload, args.json,
           lambda p: print(json.dumps(p, ensure_ascii=False, indent=2)))
     return 0 if result.passed else 1
 

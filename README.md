@@ -15,6 +15,30 @@
 | `examples/555-breathing-led/` | **案例 1 实作**：Ø45mm 555 呼吸灯钥匙扣板（锂电+Type-C 充电），含 `.eprj3` 工程、Gerber、BOM、坐标、STEP、截图 |
 | `hardware-knowledge/` | 可信设计知识库（证据分级；电源/FPGA/ARM） |
 
+## 离线确定性核心（Slice 2A）
+
+```bash
+pip install -e .
+hwagent new "设计一个5V USB供电的555 LED呼吸灯，成本不超过10元，板子不大于30x20mm" -o projects/blink1
+hwagent revise projects/blink1 "LED换成RGB三色，并增加停止/启动按键"
+hwagent verify projects/blink1
+hwagent parts --lcsc C2977777
+hwagent status projects/blink1
+hwagent restore projects/blink1 --to projects/blink1/checkpoints/<时间戳>-manual
+```
+
+产出：`requirements.yaml` / `board.yaml` / `constraints.yaml` / `netlist.json` /
+`parts_cache.json` / `verify.json` / `report.html`。
+
+**本切片边界（如实声明）**：
+
+- 已实现：需求解析（确定性降级 + 可选 LLM 提案）、器件目录与选型、板级语义模型、
+  网表与一致性检查、约束台账与锁定、checkpoint/原子写入/回滚、接口规则复验、HTML 评审包、
+  案例②增量改版。
+- **未实现**：`.eprj3` 工程写入、GUI 原理图/PCB 生成、编辑器 ERC/DRC/DFM、Gerber/BOM 导出。
+  这些由 Slice 2B 完成；报告中的对应项显示为“未执行”，不视为通过。
+- 价格字段为估算值，报告逐项标注 `price_source`；下单前必须在线复核。
+
 ## 案例 1：555 呼吸灯板
 
 - 输入（一句需求）：「做一块锂电池供电的 555 呼吸灯板，要能 Type-C 充电」

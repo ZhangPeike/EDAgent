@@ -1,0 +1,59 @@
+# SPI 传感器接口规则组（interface-check）
+schema_version: 1
+kind: rule-set
+rules:
+  - id: SPI-001
+    group: spi
+    title: SPI SCLK <= 器件 datasheet 上限
+    applies_to: [spi]
+    severity: error
+    source: {doc: "ADIS16470 datasheet SCLK 上限（约 1MHz 量级）", locator: "components/adis16470.yaml"}
+    evidence: datasheet-backed
+    verification_status: tested
+    check: {op: spi_clock_limit, params: {max_hz: 1000000}}
+
+  - id: SPI-002
+    group: spi
+    title: SPI CS 每器件独立
+    applies_to: [spi]
+    severity: error
+    source: {doc: "三域 IMU 总线独立性（DS-012 / 6.7）", locator: "components/px4_fmu/fmuv6x_standard.yaml"}
+    evidence: datasheet-backed
+    verification_status: tested
+    check: {op: spi_independence, params: {field: cs_net}}
+
+  - id: SPI-003
+    group: spi
+    title: SPI DRDY 每器件独立
+    applies_to: [spi]
+    severity: error
+    source: {doc: "三域 IMU 中断独立性（DS-012 / 6.7）", locator: "components/px4_fmu/fmuv6x_standard.yaml"}
+    evidence: datasheet-backed
+    verification_status: tested
+    check: {op: spi_independence, params: {field: drdy_net}}
+
+  - id: SPI-004
+    group: spi
+    title: 冗余 IMU 每器件独立电源域
+    applies_to: [spi]
+    severity: error
+    source: {doc: "三冗余域电源独立（DS-012）", locator: "components/px4_fmu/fmuv6x_standard.yaml"}
+    evidence: datasheet-backed
+    verification_status: tested
+    check: {op: spi_power_domain}
+
+  - id: SPI-005
+    group: spi
+    title: 模块机械尺寸必须适配安装空间
+    applies_to: [module]
+    severity: error
+    source: {doc: "DS-012 Mechanical Design：FMUM 外壳上限 31.8×38.8mm", locator: "components/adis16470.yaml mechanical"}
+    evidence: datasheet-backed
+    verification_status: tested
+    check:
+      op: mechanical_fit
+      params:
+        enclosure_mm: {w: 31.8, h: 38.8}
+        alternatives:
+          - mount_on_imu_daughter_board_via_fpc
+          - mount_on_base_via_spi5_external_bus

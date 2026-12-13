@@ -1,0 +1,8 @@
+# 注入：IC 缺少去耦（应触发 DEC-001）
+schema_version: 1
+kind: board-model
+board: {name: missing_decoupling}
+instances:
+  U4: {kind: ic, value: TLC555}
+nets: {}
+peripherals: []

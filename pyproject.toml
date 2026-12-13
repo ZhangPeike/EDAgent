@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=64", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hwagent"
+version = "0.1.0"
+description = "HardwareAgent first slice: trusted knowledge base + deterministic rule engine (interface-check) + RAG text layer"
+requires-python = ">=3.10"
+dependencies = [
+    "pyyaml>=6",
+    "jsonschema>=4",
+]
+
+[project.optional-dependencies]
+# Optional feature deps (graceful degradation when absent). All wide-license.
+full = ["rich>=13", "jieba>=0.42", "pypdf>=3", "httpx>=0.24"]
+dev = ["pytest>=7"]
+
+[project.scripts]
+hwagent = "hwagent.cli:entry"
+
+[tool.setuptools.packages.find]
+include = ["hwagent*"]
+
+[tool.setuptools.package-data]
+"hwagent.schema" = ["*.json"]

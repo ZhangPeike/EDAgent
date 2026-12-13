@@ -1,0 +1,7 @@
+# 注入：稳压器无降额（应触发 PWR-002）
+schema_version: 1
+kind: board-model
+board: {name: over_derating}
+instances:
+  U1: {kind: regulator, rated_mA: 1000, load_mA: 1000}
+nets: {}

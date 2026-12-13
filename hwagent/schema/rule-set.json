@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "rule set (list of rules in one file)",
+  "type": "object",
+  "required": ["rules"],
+  "properties": {
+    "schema_version": { "type": "integer" },
+    "kind": { "const": "rule-set" },
+    "rules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "group", "applies_to", "source", "evidence", "verification_status", "check"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[A-Z]{2,6}-[0-9]{3}$" },
+          "check": { "type": "object", "required": ["op"] }
+        },
+        "additionalProperties": true
+      }
+    }
+  },
+  "additionalProperties": true
+}

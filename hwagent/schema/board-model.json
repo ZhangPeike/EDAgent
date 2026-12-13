@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "board model (interface-check input): board.yaml semantics + instances/nets extension",
+  "type": "object",
+  "required": ["board"],
+  "properties": {
+    "schema_version": { "type": "integer" },
+    "kind": { "const": "board-model" },
+    "board": {
+      "type": "object",
+      "required": ["name"],
+      "properties": { "name": { "type": "string" } },
+      "additionalProperties": true
+    },
+    "supply": { "type": "object" },
+    "connectors": { "type": "array" },
+    "instances": { "type": "object" },
+    "nets": { "type": "object" },
+    "peripherals": { "type": "array" },
+    "power_on_sequence": { "type": "array" },
+    "assumptions": { "type": "array" }
+  },
+  "additionalProperties": true
+}

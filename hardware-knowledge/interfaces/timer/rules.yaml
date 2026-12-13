@@ -1,0 +1,43 @@
+# 555 定时/外围规则组（interface-check）
+schema_version: 1
+kind: rule-set
+rules:
+  - id: TMR-001
+    group: timer
+    title: 555 无稳态周期 T=0.693(RA+2RB)C 与设计一致（±10%）
+    applies_to: [circuit]
+    severity: error
+    source: {doc: "TLC555 datasheet；案例 555 呼吸灯", locator: "boards/555_breathing_led.yaml design_params"}
+    evidence: verified-by-build
+    verification_status: verified
+    check: {op: rc_timing_period, params: {tol: 0.10}}
+
+  - id: TMR-002
+    group: timer
+    title: 555 占空比在 45-55%
+    applies_to: [circuit]
+    severity: warning
+    source: {doc: "TLC555 datasheet", locator: "boards/555_breathing_led.yaml"}
+    evidence: verified-by-build
+    verification_status: verified
+    check: {op: rc_duty, params: {min: 0.45, max: 0.55}}
+
+  - id: TMR-003
+    group: timer
+    title: 555 定时节点不得挂直流负载（BJT 基极）
+    applies_to: [net]
+    severity: error
+    source: {doc: "案例 555 推理教训 L1", locator: "boards/555_breathing_led.yaml key_lessons"}
+    evidence: verified-by-build
+    verification_status: verified
+    check: {op: timer_no_dc_load, params: {dc_load_kinds: [bjt]}}
+
+  - id: TMR-004
+    group: timer
+    title: LED 限流后电流 <= 额定
+    applies_to: [led]
+    severity: warning
+    source: {doc: "LED datasheet 限流", locator: "boards/555_breathing_led.yaml"}
+    evidence: verified-by-build
+    verification_status: verified
+    check: {op: led_current, params: {max_ma: 20}}

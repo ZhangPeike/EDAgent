@@ -1,0 +1,16 @@
+# ADIS16470 S1 演示：SCLK 超上限 + 模块尺寸冲突（应 FAIL 且给 alternatives）
+schema_version: 1
+kind: board-model
+board: {name: adis16470_spi}
+instances:
+  U1:
+    kind: module
+    value: ADIS16470
+    bus: spi
+    sclk_hz: 5000000
+    sclk_max_hz: 1000000
+    cs_net: SPI1_CS1
+    drdy_net: DRDY1
+    power_domain: 1
+    size_mm: {l: 42.2, w: 33.4, h: 10.4}
+nets: {}

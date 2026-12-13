@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "knowledge artifact (boards/circuits/components/standards/templates)",
+  "type": "object",
+  "required": ["schema_version"],
+  "properties": {
+    "schema_version": { "type": "integer", "minimum": 1 },
+    "kind": {
+      "type": "string",
+      "enum": ["board-record", "circuit-record", "component-record", "standard-record", "template-record", "knowledge"]
+    },
+    "status": { "type": "string" },
+    "category": { "type": "string" }
+  },
+  "anyOf": [
+    { "required": ["board"] },
+    { "required": ["circuit"] },
+    { "required": ["part"] },
+    { "required": ["standard"] },
+    { "required": ["template"] }
+  ],
+  "allOf": [
+    {
+      "anyOf": [
+        {
+          "required": ["source"],
+          "properties": { "source": { "type": "object", "required": ["evidence"] } }
+        },
+        {
+          "required": ["standard"],
+          "properties": { "standard": { "type": "object", "required": ["evidence"] } }
+        }
+      ]
+    }
+  ],
+  "additionalProperties": true
+}

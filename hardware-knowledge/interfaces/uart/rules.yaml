@@ -1,0 +1,33 @@
+# UART/总线规则组（interface-check）
+schema_version: 1
+kind: rule-set
+rules:
+  - id: BUS-001
+    group: uart
+    title: UART TX/RX 必须交叉连接
+    applies_to: [uart]
+    severity: error
+    source: {doc: "串口接线惯例；案例 CH340N", locator: "design §5.7 总线终端组"}
+    evidence: application-note-backed
+    verification_status: tested
+    check: {op: uart_cross}
+
+  - id: BUS-002
+    group: uart
+    title: RS485 需终端电阻
+    applies_to: [bus]
+    severity: warning
+    source: {doc: "RS485 总线终端惯例", locator: "design §5.7 总线终端组"}
+    evidence: application-note-backed
+    verification_status: tested
+    check: {op: termination}
+
+  - id: BUS-003
+    group: uart
+    title: UART 两端电平域必须兼容
+    applies_to: [uart]
+    severity: error
+    source: {doc: "数字逻辑电平兼容惯例", locator: "design §5.7 电平兼容组"}
+    evidence: datasheet-backed
+    verification_status: tested
+    check: {op: level_pairs, params: {checks: [domain]}}

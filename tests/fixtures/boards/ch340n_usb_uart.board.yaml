@@ -1,0 +1,24 @@
+# CH340N USB 转串口 board-model（案例③，应全过）
+schema_version: 1
+kind: board-model
+board: {name: ch340n_usb_uart}
+supply:
+  rails:
+    - {name: "+5V", capacity_ma: 500}
+instances:
+  U1: {kind: ic, value: CH340N, rail: "+5V", current_ma: 20, uart: {tx: "2", rx: "3"}}
+  J1: {kind: connector, type: USB-C}
+  J2: {kind: connector, type: header, uart: {tx: "2", rx: "3"}}
+  R1: {kind: resistor, value_ohm: 5100}
+  R2: {kind: resistor, value_ohm: 5100}
+nets:
+  "+5V": [J1.A4B9, U1.4]
+  GND: [J1.A1B12, R1.2, R2.2, U1.1]
+  CC1: [J1.A5, R1.1]
+  CC2: [J1.B5, R2.1]
+  UART_HOST_TX: [J2.2, U1.3]
+  UART_HOST_RX: [J2.3, U1.2]
+peripherals:
+  - {kind: decoupling, for: U1, value: "100nF", net: "+5V", distance_mm: 2.0}
+  - {kind: bulk, net: "+5V", value: "1uF"}
+uart_links: [{a: J2, b: U1}]

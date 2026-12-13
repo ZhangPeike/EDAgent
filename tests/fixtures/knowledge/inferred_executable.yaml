@@ -1,0 +1,10 @@
+# 合法 schema，但 evidence=inferred → 不可执行（is_executable=False）
+schema_version: 1
+kind: rule
+id: TST-001
+group: test
+applies_to: [net]
+source: {doc: "inferred example"}
+evidence: inferred
+verification_status: tested
+check: {op: level_pairs}

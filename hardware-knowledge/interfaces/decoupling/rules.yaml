@@ -1,0 +1,43 @@
+# 去耦规则组（interface-check）
+schema_version: 1
+kind: rule-set
+rules:
+  - id: DEC-001
+    group: decoupling
+    title: 每个 IC 就近 >=100nF 去耦
+    applies_to: [ic]
+    severity: error
+    source: {doc: "电源完整性通用设计惯例；案例 555/CH340N", locator: "design §5.7 去耦组"}
+    evidence: application-note-backed
+    verification_status: tested
+    check: {op: decoupling_present, params: {min_nF: 100, instance_kinds: [ic]}}
+
+  - id: DEC-002
+    group: decoupling
+    title: 去耦电容距电源脚 <=3mm
+    applies_to: [ic]
+    severity: warning
+    source: {doc: "电源完整性通用设计惯例", locator: "design §5.7 去耦组"}
+    evidence: application-note-backed
+    verification_status: tested
+    check: {op: decoupling_present, params: {min_nF: 100, max_mm: 3, instance_kinds: [ic]}}
+
+  - id: DEC-003
+    group: decoupling
+    title: MCU 就近去耦 >=100nF
+    applies_to: [mcu]
+    severity: error
+    source: {doc: "ARM 最小系统模板", locator: "templates/arm_min_system.yaml"}
+    evidence: application-note-backed
+    verification_status: tested
+    check: {op: decoupling_present, params: {min_nF: 100, instance_kinds: [mcu]}}
+
+  - id: DEC-004
+    group: decoupling
+    title: 每电源轨 bulk 电容 >=1uF
+    applies_to: [rail]
+    severity: warning
+    source: {doc: "电源完整性通用设计惯例", locator: "design §5.7 去耦组"}
+    evidence: application-note-backed
+    verification_status: tested
+    check: {op: bulk_present, params: {min_nF: 1000}}

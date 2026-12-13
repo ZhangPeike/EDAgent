@@ -1,0 +1,65 @@
+# 555 呼吸灯板 board-model（由 tmp/netlist-protel.txt 26器件/18网络 + hardware-knowledge/boards/555_breathing_led.yaml 推导）
+schema_version: 1
+kind: board-model
+board: {name: 555_breathing_led}
+supply:
+  rails:
+    - {name: "+5V", source: USB_VBUS, capacity_ma: 1000}
+    - {name: SYS, source: BATT, capacity_ma: 800}
+instances:
+  U1: {kind: ic, value: TP4056, rail: "+5V", current_ma: 20}
+  U2: {kind: ic, value: DW01A}
+  U3: {kind: mosfet, value: FS8205A}
+  U4: {kind: ic, value: TLC555, rail: SYS, current_ma: 5}
+  Q1: {kind: mosfet, value: AO3400A}
+  J1: {kind: connector, type: USB-C}
+  SW1: {kind: switch}
+  D1: {kind: led, value: 0805-R}
+  D2: {kind: led, value: F5-R}
+  TP1: {kind: testpoint}
+  TP2: {kind: testpoint}
+  C1: {kind: cap}
+  C2: {kind: cap}
+  C3: {kind: cap}
+  C4: {kind: cap}
+  C5: {kind: cap}
+  C6: {kind: cap}
+  R1: {kind: resistor, value_ohm: 5100}
+  R2: {kind: resistor, value_ohm: 5100}
+  R3: {kind: resistor, value_ohm: 2400}
+  R4: {kind: resistor, value_ohm: 100}
+  R5: {kind: resistor, value_ohm: 100000}
+  R6: {kind: resistor, value_ohm: 1500000}
+  R7: {kind: resistor, value_ohm: 68}
+  R8: {kind: resistor, value_ohm: 150}
+  R9: {kind: resistor, value_ohm: 150}
+nets:
+  "+5V": [J1.A4B9, J1.B4A9, C1.2, U1.4, U1.8]
+  GND: [J1.A1B12, J1.B1A12, J1.1, J1.2, J1.3, J1.4, R1.2, R2.2, C1.1, U1.3, U1.9, U1.1,
+        R3.2, C2.1, C3.1, U2.6, U2.2, U3.3, R7.2, C4.1, C5.1, C6.1]
+  CC1: [J1.A5, R1.1]
+  CC2: [J1.B5, R2.1]
+  PROG: [U1.2, R3.1]
+  BATT: [U1.5, C2.2, TP1.1, R4.1, SW1.1]
+  BAT_N: [TP2.1, U3.1]
+  DW_VCC: [R4.2, C3.2, U2.5]
+  DW_OD: [U2.1, U3.4]
+  DW_OC: [U2.3, U3.6]
+  SYS: [SW1.2, U4.8, U4.4, R5.1, R8.2, R9.2, C4.2]
+  DIS: [U4.7, R5.2, R6.1]
+  CAP: [U4.6, U4.2, R6.2, C6.2, Q1.1]
+  CONT: [U4.5, C5.2]
+  Q1S: [Q1.2, R7.1]
+  LED_K: [Q1.3, D1.2, D2.1, D2.2]
+  D1A: [D1.1, R8.1]
+  D2A: [D2.3, D2.4, R9.1]
+peripherals:
+  - {kind: decoupling, for: U1, value: "1uF", net: "+5V", distance_mm: 2.0}
+  - {kind: decoupling, for: U2, value: "100nF", net: DW_VCC, distance_mm: 2.0}
+  - {kind: decoupling, for: U4, value: "1uF", net: SYS, distance_mm: 2.0}
+  - {kind: bulk, net: "+5V", value: "1uF"}
+  - {kind: bulk, net: SYS, value: "1uF"}
+  - {kind: timing_rc, for: U4, RA: "100k", RB: "1.5M", CT: "1uF", period_s: 2.15}
+  - {kind: led_drive, led: D1, vs: 4.2, vf: 1.9, r_ohm: 150}
+  - {kind: led_drive, led: D2, vs: 4.2, vf: 1.9, r_ohm: 150}
+timer_nets: [CAP]

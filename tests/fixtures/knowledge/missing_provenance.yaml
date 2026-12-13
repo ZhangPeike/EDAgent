@@ -1,0 +1,4 @@
+# 缺 provenance 的 board 记录（应被 schema/证据门禁拒绝）
+schema_version: 1
+board: no_provenance_example
+category: board/test

@@ -1,0 +1,6 @@
+schema_version: 1
+kind: ledger
+constraints:
+  - {id: CONST-BOARD-001, type: board_outline, value: {width_mm: 30, height_mm: 20}, locked: true, source: user}
+  - {id: CONST-SEL-U1, type: component_selection, value: {ref: U1, lcsc: C17414}, locked: true, source: user}
+  - {id: CONST-COST-001, type: cost_limit, value: {cny: 10.0}, locked: false, source: derived}

@@ -1,0 +1,5 @@
+ADIS16470 SPI notes
+
+The ADIS16470 supports SPI SCLK up to roughly 1 MHz. Keep CS and DRDY dedicated per device.
+
+Each redundant IMU should use an independent power domain. The module is about 42x33mm, larger than the enclosure.

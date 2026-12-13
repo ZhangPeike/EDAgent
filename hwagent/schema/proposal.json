@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "model proposal (L1/L2 hallucination-defense seed)",
+  "type": "object",
+  "required": ["claim_type"],
+  "properties": {
+    "schema_version": { "type": "integer" },
+    "claim_type": { "enum": ["rule", "part", "net"] },
+    "rule_id": { "type": "string" },
+    "lcsc": { "type": "string" },
+    "net": { "type": "object" },
+    "note": { "type": "string" }
+  },
+  "additionalProperties": true
+}

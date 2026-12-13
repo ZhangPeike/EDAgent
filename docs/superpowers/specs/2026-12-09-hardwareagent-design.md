@@ -283,7 +283,7 @@ hardware-knowledge/
 
 ### 5.8 学习子系统（RAG + 文档/视频抽取）
 
-**命令**: `hwagent learn <url|文件>...`、`hwagent learn --batch sources.yaml`、`hwagent search "<查询>"`、`hwagent learn status`
+**命令**: `hwagent learn <url|文件>...`、`hwagent learn --batch sources.yaml`、`hwagent search "<查询>"`、`hwagent learn --status`
 
 **可插拔抽取器（Ingestor）**——所有抽取器统一产出「文本块 + 溯源 + `evidence: proposed`」：
 
@@ -759,6 +759,9 @@ hwagent restore  projects/x --to <checkpoint>   # 回滚
 hwagent sim      projects/x [--analysis op|tran|ac] [--subckt power|timer]   # SPICE 仿真（ngspice 缺失时标注跳过）
 hwagent learn    <url|文件>... [--batch sources.yaml]   # 学习入库（网页/中英文 PDF/MD/TXT；OCR/ASR/Office 为可选 extra）
 hwagent search   "查询词"                 # 知识检索（带出处与证据等级）
+hwagent validate <路径>... [--kind auto|knowledge|rule|spec|board|ledger|proposal] [--rules <目录>] [--board <文件>] [--json] [--strict]   # schema+证据门禁+L2 引用校验（确定性，无 EDA 会话）
+hwagent rules    [--rules <目录>] [--group <组>] [--executable] [--json]   # 规则目录（出处/证据/验证状态）
+hwagent check    <board.yaml> [--rules <目录>] [--json] [--strict]   # 接口规则检查（确定性，无 EDA 会话）
 hwagent review   projects/x --verdict ok|partial|bad --note … --correction-type spec_gap|reasoning|calculation
 hwagent eval     eval/hidden_cases/       # 隐藏案例跑批
 # —— ESS ——
@@ -769,6 +772,8 @@ hwagent fw test  projects/x --target sim|hil [--suite tests/fw]   # 仿真/实�
 hwagent fw migrate projects/x --to STM32G431CB    # 换型迁移 + 回归
 hwagent app new  drone-fc|ugv-av -o projects/y    # 行业应用模板
 ```
+
+> 退出码：`0` 通过；`1` 校验/检查失败（存在 error 级 finding 或被 schema/证据门禁拒绝）；`2` 用法/IO/解析错误；`3` 本切片未实现的 §9 命令。所有命令支持 `--json`（稳定字段，`ensure_ascii=False`）。
 
 全局配置 `~/.config/hwagent/config.yaml`：`llm.base_url` / `llm.api_key`（缺省 DeepSeek；未配置自动降级规则引擎并打印提示）；`ess.toolchain`（工具链路径与版本约束）。
 
@@ -795,6 +800,7 @@ hwagent app new  drone-fc|ugv-av -o projects/y    # 行业应用模板
 - **ESS 集成测试**：编译 + 静态检查（需工具链，缺失时 skip 并明示）、仿真测试（Renode/QEMU，CI 可跑）、SPICE 集成测试（ngspice 可用时跑；缺失 skip 并明示）
 - **系统场景 S1（E3）**：参考基线约束回归 + PX4 板级配置结构化 diff + 构建验证（参考工程/PX4 工具链缺失时 skip 并明示）
 - **端到端测试**（需嘉立创EDA）：案例①~③跑真实管线，编辑器 ERC/DRC/DFM 判定 PASS；无编辑器环境自动 skip 并明示
+- **CLI 契约测试**：退出码 0/1/2/3 与 `--json` 稳定字段（无需编辑器/网络）
 - **验证真实性**：所有 PASS 判定以编辑器/工具链/仿真返回结果为准，工具自身不伪造；回滚、失败与"未验证"项如实进报告
 
 ### 10.3 评估指标（采纳多尝试口径）

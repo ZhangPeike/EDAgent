@@ -1,0 +1,33 @@
+# 电平兼容规则组（interface-check）
+schema_version: 1
+kind: rule-set
+rules:
+  - id: LVL-001
+    group: level
+    title: 不同电平域互连需转换或串联电阻
+    applies_to: [net]
+    severity: error
+    source: {doc: "SheetsData interface-check 电平兼容概念", locator: "design §5.7 电平兼容组"}
+    evidence: application-note-backed
+    verification_status: tested
+    check: {op: level_pairs, params: {checks: [domain]}}
+
+  - id: LVL-002
+    group: level
+    title: 驱动 Vol 必须 <= 接收 Vil
+    applies_to: [net]
+    severity: error
+    source: {doc: "数字逻辑电平兼容惯例", locator: "design §5.7 电平兼容组"}
+    evidence: datasheet-backed
+    verification_status: tested
+    check: {op: level_pairs, params: {checks: [vol]}}
+
+  - id: LVL-003
+    group: level
+    title: 驱动 Voh 必须 >= 接收 Vih
+    applies_to: [net]
+    severity: error
+    source: {doc: "数字逻辑电平兼容惯例", locator: "design §5.7 电平兼容组"}
+    evidence: datasheet-backed
+    verification_status: tested
+    check: {op: level_pairs, params: {checks: [voh]}}

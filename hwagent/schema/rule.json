@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "interface-check rule",
+  "type": "object",
+  "required": ["id", "group", "applies_to", "source", "evidence", "verification_status", "check"],
+  "properties": {
+    "schema_version": { "type": "integer" },
+    "kind": { "const": "rule" },
+    "id": { "type": "string", "pattern": "^[A-Z]{2,6}-[0-9]{3}$" },
+    "group": { "type": "string" },
+    "title": { "type": "string" },
+    "applies_to": {
+      "type": ["string", "array"],
+      "items": { "type": "string" }
+    },
+    "severity": { "enum": ["error", "warning", "info"] },
+    "scope": { "type": "string" },
+    "source": {
+      "type": "object",
+      "required": ["doc"],
+      "properties": {
+        "doc": { "type": "string" },
+        "locator": { "type": "string" }
+      },
+      "additionalProperties": true
+    },
+    "evidence": {
+      "enum": ["datasheet-backed", "application-note-backed", "verified-by-build", "inferred", "proposed"]
+    },
+    "verification_status": { "enum": ["verified", "tested", "proposed"] },
+    "check": {
+      "type": "object",
+      "required": ["op"],
+      "properties": {
+        "op": { "type": "string" },
+        "params": { "type": "object" }
+      },
+      "additionalProperties": true
+    }
+  },
+  "additionalProperties": true
+}

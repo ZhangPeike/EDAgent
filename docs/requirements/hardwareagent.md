@@ -3,7 +3,7 @@
 - **日期**: 2026-12-10
 - **上游**: [设计文档](../superpowers/specs/2026-12-09-hardwareagent-design.md)（已逐节确认）
 - **比赛**: 嘉立创EDA AI生态热身赛（[goal.md](../../goal.md)）
-- **状态**: 待用户确认（Gate 1）
+- **状态**: 范围已裁决（广域需求规格为准）；首切片=可信知识库+规则引擎+RAG 文本层；待 Gate 1 最终确认
 
 ---
 
@@ -48,6 +48,7 @@
 | R4.2 | `hwagent learn` 阶段 1：网页/中英文 PDF/MD/TXT → 分块+溯源入库；`hwagent search` BM25 检索带出处；一切 `proposed` | learn/search 单测（中文+英文 PDF fixture） |
 | R4.3 | 图形理解（阶段 2/3 规划）：图→图结构 + 一致性校验器（每网≥2引脚/位号唯一/引脚数比对） | 5.12 fixture 测试（矢量 PDF 小样本） |
 | R4.4 | 知识库沉淀：interfaces/ 按 power/fpga/arm 域组织；DS-012/ADIS16470 对照数据带出处 | fmuv6x_standard.yaml/adis16470.yaml 存在且 schema 校验通过（已完成） |
+| R4.5 | SFT 监督微调（阶段 2+）：评审四元组→`knowledge/sft/` 训练样本；资深工程师标注正确/错误/误因；DPO 可选；**微调不替代 RAG 与仿真**（学范式非精确计算）。详见 §5B | sft 样本 schema + 标注字段单测；`knowledge/sft/` 目录与样例；微调不得绕过确定性计算/规则校验的门禁单测 |
 
 ### R5 伴生集成（F8/5.11）
 
@@ -108,6 +109,9 @@ hwagent status / board / restore        # 作为工程师，我要查状态/板�
 hwagent parts "关键词"                  # 作为选型者，我要在线查器件候选与评分
 hwagent sim projects/x                  # 作为硬件工程师，我要 SPICE 验证电路行为
 hwagent learn / search                  # 作为知识管理者，我要喂文档并检索
+hwagent check board.yaml --rules hardware-knowledge/interfaces   # 作为评审者，我要用规则集确定性检查板级模型并拿到 findings
+hwagent validate hardware-knowledge/ --json                      # 作为知识管理者，我要校验知识/规则 schema 与出处证据门禁
+hwagent rules --group decoupling --executable                    # 作为规则维护者，我要查看规则出处、证据等级与验证状态
 hwagent review projects/x --verdict …   # 作为评审工程师，我要把修正沉淀进知识库
 hwagent eval eval/hidden_cases/         # 作为维护者，我要跑隐藏案例评估
 hwagent fw {init,build,check,test,migrate} / app new   # 作为嵌入式工程师，我要固件与迁移
@@ -118,6 +122,59 @@ hwagent fw {init,build,check,test,migrate} / app new   # 作为嵌入式工程�
 **本次（阶段 1）交付**：R1~R4、R5.1-5.2、R6.1-6.3、R8 全部；案例①②③④；S1（R7）为 E3 规划场景——交付其知识库数据与规则模板，不交付端到端自动化。
 
 **不在范围**：照片/扫描件原理图识别（阶段 2/3）；ASR/OCR 学习（阶段 2）；FPGA 案例（仅 Schema）；安全认证（DO-178/ISO 26262）；量产级固件；姿态控制/自驾算法自研。
+
+## 5A. 第一实现切片：可信知识库 + 规则引擎 + RAG 文本层
+
+**裁决依据（2026-12-10）**
+
+- 范围以本需求规格（广域）为准；《嘉立创EDA热身赛-项目执行计划》仅提供比赛合规红线、排期与社区节奏，其 §四（工具调用）/§五（RAG 优先、SFT 补充）方法论并入本规格。
+- 实现顺序：**知识库+规则引擎优先** →（后续）生成链 → ESS → PX4 S1。
+- RAG 文本层纳入首切片。
+- 规则数量口径统一：设计 §5.7「≥25」与执行计划 G2「≥50」→ 首切片 ≥25（覆盖现有 fixtures），阶段 1 收口 ≥50。
+- **CLI 严格对齐设计文档 §9《CLI 规格》**：首切片必须交付可运行命令。RAG 复用既有 `hwagent learn`/`search`；新增 3 个扁平动词 `hwagent validate`（知识库/规则/spec/board/台账/提案 schema+证据门禁与 L2 引用校验）、`hwagent rules`（规则目录）、`hwagent check <board.yaml>`（interface-check）。三者均确定性、无 LLM、无 EDA 会话，命名遵循 §9 扁平动词风格（仅 `fw`/`app` 分组）。
+
+**目标**：建立「只引用有出处规则」的可信底座 + 可检索学习通道，供 interface-check 与后续生成链消费；先做**确定性、无 LLM、无 EDA 会话**的一层。
+
+**做（首切片验收范围）**
+
+| ID | 需求 | 验收锚点 |
+|----|------|---------|
+| S-A1 知识库 Schema + 证据门禁 | 为 boards/circuits/components/templates 定义 JSON-Schema（schema_version/类别/status/source(doc+evidence)/证据等级枚举）；loader 校验并拒绝 `inferred`/`proposed` 作为可执行约束；缺出处报错 | 现有 6 个 YAML 100% 过 schema；伪缺出处被拒单测 |
+| S-A2 规则 Schema | 规则字段 `id`/`applies_to`/`source`/`evidence`/`verification_status`/`scope`/`check`(可判定) | 规则 schema 校验单测 |
+| S-A3 首批规则集 ≥25 条 | 组：电平兼容 / 上下拉 / 去耦 / 555 定时 `t=1.1·R·C` / UART 交叉 / 电源树降额 / ADIS16470 SPI(SCLK/CS/DRDY/电源域) | 每条 ≥1 正例 + ≥1 反例单测全绿 |
+| S-A4 interface-check 引擎 | 输入 board.yaml(fixture)+规则集；输出 findings(`rule_id`/severity/evidence/explanation/alternatives) | 555 fixture 全过；注入漏去耦/电平冲突报出对应 `rule_id` |
+| S-A5 spec/board/ledger schema | spec.yaml 九类字段(G1)；board.yaml(§5.2)；constraints 台账样例 | schema 校验单测 |
+| S-A6 RAG 文本层（R4.2） | 网页/中英文 PDF/MD/TXT → 分块+溯源(`content_hash`/locator/uri/fetched_at)入库，一律 `proposed`；BM25(jieba) 检索带出处 | 中+英 PDF fixture 入库 + 检索单测；`proposed` 门禁 |
+| S-A7 包骨架 + 命令入口 | `hwagent` 包 + pyproject；实现 `learn`/`search`/`validate`/`rules`/`check` 可运行 CLI（argparse，human 与 `--json` 双输出）及库 API | 五命令退出码 0/1/2 正确；库 API 单测覆盖；pytest ≤2 分钟 |
+| S-A8 幻觉防御种子 L1/L2 | L2 规则引用校验（`rule_id` 必须存在且 `verification_status` 允许）；幻觉注入 fixture（伪规则/伪料号/非法网络）必须被拒 | 注入用例 100% 被拒 |
+
+**不做（本切片）**：生成链（sch/pcb/BOM/Gerber）、ESS（R6）、PX4 S1 端到端（R7）、LLM planner、EDA 会话（EDA 归 verify 阶段）、图形理解（R4.3）。
+
+**依赖**：pyyaml / jsonschema / jieba / pypdf（可选 httpx）；全部宽松许可；本切片不引入 ngspice / skidl。
+
+---
+
+## 5B. SFT 监督微调（补充，阶段 2+）
+
+**定位**：RAG（路线 A）的**补充**，不替代规范检索、工具计算与仿真。微调学的是「思考范式与表达范式」，**不是精确物理计算**——数值一律仍走 `tools/calc.py` 与验证器确定性重算（R8 L2）。首切片不做实际微调，仅定义样本 schema 与目录占位。
+
+**训练样本格式**
+
+- 输入：设计需求 + 叠层 + 接口速率 + 约束
+- 输出：原理图拓扑建议 / 叠层方案 / 阻抗目标 / 布线约束 / 风险点 / 评审结论
+
+**标注纪律**
+
+- 必须由资深硬件工程师标注，区分「正确方案 / 错误方案 / 错误原因」；**禁止用网上聊天数据训练**。
+- 数据来源：F7 评审反馈四元组（需求 / 输出 / 修正 / 结果）长期积累 → `knowledge/sft/`，一律 `proposed`，经评审后升级；与 §5.8 RAG 的 `proposed` 门禁一致。
+
+**进阶：DPO 偏好优化**
+
+- 以「工程师更喜欢的、更安全保守的设计」为优选样本，降低激进、冒险的设计建议（与 R8 幻觉防御的保守取向一致）。
+
+**验收锚点**：sft 样本 schema（输入/输出/标注正误及误因/evidence/source）定义并单测；`knowledge/sft/` 目录与样例存在；门禁单测确保微调产物不得绕过确定性计算与规则校验。
+
+---
 
 ## 6. 关键约束
 

@@ -1,0 +1,33 @@
+# 上下拉规则组（interface-check）
+schema_version: 1
+kind: rule-set
+rules:
+  - id: PUD-001
+    group: pullup
+    title: I2C 上拉阻值 1k-10k
+    applies_to: [i2c]
+    severity: warning
+    source: {doc: "I2C-bus specification 上拉与上升时间", locator: "design §5.7 上下拉组"}
+    evidence: datasheet-backed
+    verification_status: tested
+    check: {op: pullup_range, params: {min_ohm: 1000, max_ohm: 10000}}
+
+  - id: PUD-002
+    group: pullup
+    title: Type-C CC1/CC2 各 5.1k 下拉
+    applies_to: [connector]
+    severity: error
+    source: {doc: "USB Type-C 规范；案例 555 Type-C 充电", locator: "circuits/li_ion_charger_tp4056_dw01.yaml"}
+    evidence: verified-by-build
+    verification_status: verified
+    check: {op: cc_pulldown, params: {min_ohm: 4700, max_ohm: 5600, gnd: GND}}
+
+  - id: PUD-003
+    group: pullup
+    title: strap/BOOT 脚必须有确定电平
+    applies_to: [mcu]
+    severity: error
+    source: {doc: "ARM 最小系统 BOOT 配置", locator: "templates/arm_min_system.yaml"}
+    evidence: application-note-backed
+    verification_status: tested
+    check: {op: pulled_defined}

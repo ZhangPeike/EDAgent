@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "requirements spec (G1: 9 field classes)",
+  "type": "object",
+  "required": ["spec"],
+  "properties": {
+    "schema_version": { "type": "integer" },
+    "kind": { "const": "spec" },
+    "spec": {
+      "type": "object",
+      "required": [
+        "input", "loads", "interfaces", "environment", "dimensions",
+        "cost", "certification", "mounting", "lifecycle"
+      ],
+      "additionalProperties": true
+    }
+  },
+  "additionalProperties": true
+}

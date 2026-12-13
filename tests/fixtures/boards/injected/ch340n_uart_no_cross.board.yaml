@@ -1,0 +1,13 @@
+# 注入：UART TX->TX 未交叉（应触发 BUS-001）
+schema_version: 1
+kind: board-model
+board: {name: uart_no_cross}
+instances:
+  J2: {kind: connector, uart: {tx: "2", rx: "3"}}
+  U1: {kind: ic, uart: {tx: "2", rx: "3"}}
+nets:
+  TX: [J2.2, U1.2]
+  RX: [J2.3, U1.3]
+peripherals:
+  - {kind: decoupling, for: U1, value: "100nF", distance_mm: 2.0}
+uart_links: [{a: J2, b: U1}]

@@ -1,0 +1,8 @@
+# 注入：5V 直连 3.3V 无转换（应触发 LVL-001）
+schema_version: 1
+kind: board-model
+board: {name: level_conflict}
+instances: {}
+nets: {}
+level_pairs:
+  - {net: UART, driver_v: 5, receiver_v: 3.3}

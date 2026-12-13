@@ -1,0 +1,33 @@
+# 电源树规则组（interface-check）
+schema_version: 1
+kind: rule-set
+rules:
+  - id: PWR-001
+    group: power
+    title: 逐轨电流合计 <= 电源能力
+    applies_to: [rail]
+    severity: error
+    source: {doc: "电源预算惯例", locator: "design §5.7 电源树组"}
+    evidence: application-note-backed
+    verification_status: tested
+    check: {op: power_budget}
+
+  - id: PWR-002
+    group: power
+    title: 稳压器选型降额 >=30%
+    applies_to: [regulator]
+    severity: error
+    source: {doc: "LDO/DCDC 降额惯例", locator: "design §5.7 电源模板"}
+    evidence: application-note-backed
+    verification_status: tested
+    check: {op: regulator_derating, params: {margin: 0.3}}
+
+  - id: PWR-003
+    group: power
+    title: 电源输入需反接/浪涌/保险丝保护
+    applies_to: [power_input]
+    severity: warning
+    source: {doc: "电源输入保护惯例", locator: "design §5.7 电源模板"}
+    evidence: application-note-backed
+    verification_status: tested
+    check: {op: reverse_protection, params: {required: [fuse, tvs, reverse_diode]}}

@@ -20,9 +20,15 @@ if (tab) { await eda.dmt_EditorControl.waitForDocumentReady(tab, 60000);
 await new Promise(r => eda.sys_Timer.setTimeoutTimer('p0', 1200, r));
 const res = { components: 0, pads: [], errors: [], nets: [] };
 
-// clear existing components and board-outline polylines
+// clear existing components and board-outline polylines; a swallowed clear
+// failure would leave stale parts behind, so record it instead.
 const existing = await eda.pcb_PrimitiveComponent.getAllPrimitiveId();
-if (existing && existing.length) await eda.pcb_PrimitiveComponent.delete(existing).catch(() => {});
+if (existing && existing.length) {
+  try {
+    const cleared = await eda.pcb_PrimitiveComponent.delete(existing);
+    if (cleared === false) res.errors.push('clear components failed');
+  } catch (e) { res.errors.push('clear components: ' + String(e).slice(0, 120)); }
+}
 const prims = await eda.pcb_Document.getPrimitivesInRegion(-1000000, 1000000, 1000000, -1000000, false);
 const outlineIds = [];
 for (const p of (prims || [])) {
@@ -30,7 +36,12 @@ for (const p of (prims || [])) {
   try { layer = p.getState_Layer(); id = p.getState_PrimitiveId(); } catch (e) {}
   if (layer === __OUTLINE_LAYER__ && id) outlineIds.push(id);
 }
-if (outlineIds.length) await eda.pcb_PrimitivePolyline.delete(outlineIds).catch(() => {});
+if (outlineIds.length) {
+  try {
+    const cleared = await eda.pcb_PrimitivePolyline.delete(outlineIds);
+    if (cleared === false) res.errors.push('clear outline failed');
+  } catch (e) { res.errors.push('clear outline: ' + String(e).slice(0, 120)); }
+}
 
 const o = JOB.outline;
 let poly;
@@ -44,7 +55,7 @@ await eda.pcb_PrimitivePolyline.create('', __OUTLINE_LAYER__, poly, 10, false);
 for (const p of JOB.parts) {
   try {
     const comp = await eda.pcb_PrimitiveComponent.create(
-      { libraryUuid: p.libraryUuid, uuid: p.deviceUuid }, 1, p.x, p.y, p.rotation, false);
+      { libraryUuid: p.libraryUuid, uuid: p.deviceUuid }, p.layer, p.x, p.y, p.rotation, false);
     if (!comp) { res.errors.push('create ' + p.ref); continue; }
     if (comp.setState_Designator) comp.setState_Designator(p.ref);
     if (comp.done) await comp.done();
@@ -66,14 +77,11 @@ for (const p of JOB.parts) {
         continue;
       }
       assigned.add(num);
-      let w = 40, h = 40;
-      let shape = pad.getState_Pad ? pad.getState_Pad() : null;
-      if (Array.isArray(shape)) {
-        if (shape[0] === 'RECT') { w = Number(shape[1]) || 40; h = Number(shape[2]) || 40; }
-        else if (shape[0] === 'ELLIPSE') { w = Number(shape[1]) || 40; h = Number(shape[2]) || 40; }
-      }
+      // Geometry is parsed Python-side from the raw getState_Pad() value so
+      // unknown shapes fail closed instead of defaulting to 40x40 mil.
+      const shape = pad.getState_Pad ? pad.getState_Pad() : null;
       res.pads.push({ ref: p.ref, pin: num, x: Number(pad.getState_X()),
-                      y: Number(pad.getState_Y()), w, h, net,
+                      y: Number(pad.getState_Y()), shape, net,
                       layer: Number(pad.getState_Layer()) || 1 });
     }
     // Every pin the board model ties to a net must exist on the footprint and
@@ -84,11 +92,87 @@ for (const p of JOB.parts) {
     res.components++;
   } catch (e) { res.errors.push(p.ref + ': ' + String(e).slice(0, 120)); }
 }
-await eda.pcb_Document.save();
+// Stale leftovers from a failed clear must fail the write, not hide behind the
+// per-part counter.
+const finalIds = await eda.pcb_PrimitiveComponent.getAllPrimitiveId();
+res.total_components = (finalIds || []).length;
+const saved = await eda.pcb_Document.save();
+if (saved === false) res.errors.push('save returned false');
 await new Promise(r => eda.sys_Timer.setTimeoutTimer('p1', 2000, r));
 res.nets = await eda.pcb_Net.getAllNetsName();
 return res;
 """
+
+
+_PAD_AXIS_SHAPES = frozenset({"RECT", "ELLIPSE", "OVAL", "NGON"})
+
+
+def _as_number(value):
+    """Numeric view of a shape field, or None when it is not a number."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        try:
+            return float(value)
+        except ValueError:
+            return None
+    return None
+
+
+def _flatten_numbers(value, out: list[float]) -> None:
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            _flatten_numbers(item, out)
+        return
+    number = _as_number(value)
+    if number is not None:
+        out.append(number)
+
+
+def pad_geometry(shape) -> tuple[float, float] | None:
+    """Return ``(w, h)`` in mil for a raw ``getState_Pad()`` value.
+
+    ``RECT``/``ELLIPSE``/``OVAL``/``NGON`` carry their size directly.
+    ``POLYGON`` points are flattened (flat ``[x1,y1,...]`` arrays, nested
+    pairs, or segment lists with non-numeric commands such as ``"L"``) and
+    their bounding box is the pad size. Returns ``None`` for anything
+    unrecognised or degenerate so callers can fail closed.
+    """
+    if not isinstance(shape, (list, tuple)) or not shape:
+        return None
+    kind = shape[0]
+    if not isinstance(kind, str):
+        return None
+    if kind in _PAD_AXIS_SHAPES:
+        if len(shape) < 3:
+            return None
+        w = _as_number(shape[1])
+        h = _as_number(shape[2])
+        if w is None or h is None or w <= 0 or h <= 0:
+            return None
+        return (w, h)
+    if kind == "POLYGON":
+        coords: list[float] = []
+        _flatten_numbers(shape[1:], coords)
+        if len(coords) < 4 or len(coords) % 2:
+            return None
+        xs = coords[0::2]
+        ys = coords[1::2]
+        w = max(xs) - min(xs)
+        h = max(ys) - min(ys)
+        if w <= 0 or h <= 0:
+            return None
+        return (w, h)
+    return None
+
+
+def pad_shape_type(shape) -> str:
+    """Name of a raw pad shape for diagnostics (``pad shape <type>``)."""
+    if isinstance(shape, (list, tuple)) and shape and isinstance(shape[0], str):
+        return shape[0]
+    return type(shape).__name__
 
 
 def _runtime_ids(part, ref: str) -> tuple[str, str]:
@@ -107,8 +191,10 @@ def _runtime_ids(part, ref: str) -> tuple[str, str]:
 def emit_place_js(board_doc: dict, placements: dict, runtime_parts: dict) -> str:
     outline = board_doc["board"]["outline"]
     if outline.get("shape") == "circle":
-        o = {"shape": "circle",
-             "radius_mil": mm_to_mil(outline.get("diameter_mm", 45) / 2)}
+        diameter = outline.get("diameter_mm")
+        if diameter is None:
+            raise DesignError("圆形板框缺少 diameter_mm")
+        o = {"shape": "circle", "radius_mil": mm_to_mil(diameter / 2)}
     else:
         o = {"shape": "rect",
              "width_mil": mm_to_mil(outline["width_mm"]),
@@ -138,6 +224,7 @@ def emit_place_js(board_doc: dict, placements: dict, runtime_parts: dict) -> str
             raise DesignError(f"{ref}: 缺少运行时器件 {inst['lcsc']}")
         lib, dev = _runtime_ids(rp, ref)
         parts.append({"ref": ref, "x": p.x, "y": p.y, "rotation": p.rotation,
+                      "layer": p.layer,
                       "libraryUuid": lib, "deviceUuid": dev})
     job = {"outline": o, "parts": parts, "pinMap": pin_map}
     return (TEMPLATE

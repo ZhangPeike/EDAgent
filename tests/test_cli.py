@@ -45,7 +45,7 @@ def test_check_injected_fail(capsys):
 
 
 def test_stub_returns_3():
-    assert cli.main(["export", "projects/x"]) == 3
+    assert cli.main(["sim", "projects/x"]) == 3
 
 
 def test_no_command_returns_2():

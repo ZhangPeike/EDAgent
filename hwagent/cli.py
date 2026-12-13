@@ -20,7 +20,7 @@ from .project import Project
 from .safety import restore
 from .verify.loop import verify_project
 
-STUB_COMMANDS = ["export", "sim", "review", "eval", "fw", "app"]
+STUB_COMMANDS = ["sim", "review", "eval", "fw", "app"]
 
 
 def _add_revise_parser(sub):
@@ -108,6 +108,13 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--store", default="knowledge_rag_store")
     x.add_argument("--top", type=int, default=5)
     x.add_argument("--json", action="store_true")
+
+    e = sub.add_parser("export", help="导出 Gerber/BOM/坐标/STEP/预览图（离线回退 Protel 网表）")
+    e.add_argument("project")
+    e.add_argument("--all", action="store_true", help="导出全部制造文件")
+    e.add_argument("--netlist", default="protel", choices=["protel"],
+                   help="离线回退网表格式")
+    e.add_argument("--json", action="store_true")
 
     for name in STUB_COMMANDS:
         sp = sub.add_parser(name, help="(not available in this slice)")
@@ -431,6 +438,45 @@ def cmd_revise(args) -> int:
     return 0 if res.verify.passed else 1
 
 
+def cmd_export(args) -> int:
+    from .eda.export import export_all
+    from .eda.lceda import LcedaAdapter
+    from .eda.project import EdaProject
+    from .netlist import to_protel
+
+    project = Project.load(args.project)
+    folder = project.root / "project.eprj3"
+    eda_file = next(folder.glob("*.eprj3"), None) if folder.is_dir() else None
+    payload = {"command": "export", "eda": False}
+    adapter = LcedaAdapter()
+    if eda_file is not None and adapter.available:
+        session = adapter.open(eda_file)
+        try:
+            eda = EdaProject(folder, eda_file, "", session, {}, {}, {})
+            payload.update(export_all(adapter, eda, project.root))
+            payload["eda"] = True
+        finally:
+            adapter.close(session)
+    else:
+        netlist = project.read_json("netlist") or {"nets": {}}
+        out = project.root / f"netlist.{args.netlist}"
+        out.write_text(to_protel(netlist), encoding="utf-8")
+        payload["netlist"] = out.name
+        payload["unverified"] = ["嘉立创EDA 未安装或无 project.eprj3；仅导出 Protel 网表"]
+
+    def human(p):
+        if p["eda"]:
+            for s in p.get("saved", []):
+                print(f"已导出 {s['name']} ({s.get('size', 0)} bytes)")
+        else:
+            print(f"已导出 {p['netlist']}")
+            for u in p.get("unverified", []):
+                print(f"UNVERIFIED: {u}")
+
+    _emit(payload, args.json, human)
+    return 0
+
+
 def cmd_stub(args) -> int:
     print(f"hwagent: '{args.cmd}' is not available in this slice",
           file=sys.stderr)
@@ -450,6 +496,7 @@ HANDLERS = {
     "learn": cmd_learn,
     "search": cmd_search,
     "revise": cmd_revise,
+    "export": cmd_export,
     **{name: cmd_stub for name in STUB_COMMANDS},
 }
 

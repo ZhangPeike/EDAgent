@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from .base import EdaError
+
 EXPORT_JS = r"""
 const DIRS = __DIRS__;
 const res = { saved: [], errors: [] };
@@ -15,8 +17,10 @@ async function save(blob, dir, name) {
 const pcbs = await eda.dmt_Pcb.getAllPcbsInfo();
 const pcb = pcbs[0];
 const tab = await eda.dmt_EditorControl.openDocument(pcb.uuid);
-if (tab) { await eda.dmt_EditorControl.waitForDocumentReady(tab, 60000);
-           await eda.dmt_EditorControl.activateDocument(tab); }
+if (!tab) throw new Error('openDocument 未返回文档');
+const ready = await eda.dmt_EditorControl.waitForDocumentReady(tab, 60000);
+if (!ready) throw new Error('waitForDocumentReady 未就绪');
+await eda.dmt_EditorControl.activateDocument(tab);
 await new Promise(r => eda.sys_Timer.setTimeoutTimer('ex0', 1500, r));
 try { await save(await eda.pcb_ManufactureData.getGerberFile('gerber'),
                  DIRS.gerber, 'gerber.zip'); }
@@ -57,15 +61,25 @@ def export_all(adapter, eda, project_root: str | Path) -> dict:
             "shots": str((root / "screenshots").resolve())}
     for d in dirs.values():
         Path(d).mkdir(parents=True, exist_ok=True)
+    # Remove stale targets so an artifact from an earlier run cannot satisfy
+    # the post-export disk check.
+    for name, key in REQUIRED_FILES:
+        stale = Path(dirs[key]) / name
+        if stale.exists():
+            stale.unlink()
     out = adapter.invoke(eda.session, EXPORT_JS.replace(
         "__DIRS__", json.dumps(dirs)), timeout_ms=300_000)
     if not isinstance(out, dict):
-        raise RuntimeError("导出失败: EDA 返回值不是字典")
+        raise EdaError("导出失败: EDA 返回值不是字典")
     saved = {s.get("name") for s in (out.get("saved") or [])
              if isinstance(s, dict)}
-    missing = [name for name, key in REQUIRED_FILES
-               if name not in saved or not (Path(dirs[key]) / name).is_file()]
+    missing = []
+    for name, key in REQUIRED_FILES:
+        target = Path(dirs[key]) / name
+        if (name not in saved or not target.is_file()
+                or target.stat().st_size <= 0):
+            missing.append(name)
     errors = [str(e) for e in (out.get("errors") or [])]
     if missing or errors:
-        raise RuntimeError("导出失败: " + ", ".join(missing + errors))
+        raise EdaError("导出失败: " + ", ".join(missing + errors))
     return out

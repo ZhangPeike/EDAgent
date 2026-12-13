@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from hwagent.eda.base import EdaError
 from hwagent.eda.export import EXPORT_JS, export_all
 
 ALL_NAMES = ("gerber.zip", "bom.xlsx", "pick-and-place.xlsx",
@@ -75,7 +76,7 @@ def test_export_all_creates_dirs_and_reports_saved(tmp_path):
 def test_export_all_fails_when_artifact_missing(tmp_path):
     adapter = FakeExportAdapter(saved=[{"name": "gerber.zip", "size": 1}],
                                 files=[("gerber", "gerber.zip")])
-    with pytest.raises(RuntimeError) as e:
+    with pytest.raises(EdaError) as e:
         export_all(adapter, type("Eda", (), {"session": "s1"})(), tmp_path / "proj")
     msg = str(e.value)
     assert "导出失败" in msg
@@ -83,16 +84,52 @@ def test_export_all_fails_when_artifact_missing(tmp_path):
         assert missing in msg
 
 
+def test_export_all_missing_artifacts_raises_eda_error(tmp_path):
+    """A fake adapter that saved nothing is a domain failure, not RuntimeError."""
+    adapter = FakeExportAdapter(saved=[], files=[])
+    with pytest.raises(EdaError):
+        export_all(adapter, type("Eda", (), {"session": "s1"})(),
+                   tmp_path / "proj")
+
+
 def test_export_all_fails_when_saved_file_absent_on_disk(tmp_path):
     adapter = FakeExportAdapter(files=[])  # editor claims success, wrote nothing
-    with pytest.raises(RuntimeError) as e:
+    with pytest.raises(EdaError) as e:
         export_all(adapter, type("Eda", (), {"session": "s1"})(), tmp_path / "proj")
     assert "gerber.zip" in str(e.value)
 
 
+def test_export_all_rejects_zero_size_artifact(tmp_path):
+    class Empty(FakeExportAdapter):
+        def invoke(self, session, js, timeout_ms=120_000):
+            m = re.search(r"const DIRS = (\{.*?\});", js)
+            dirs = json.loads(m.group(1))
+            for key, name in self.files:
+                (Path(dirs[key]) / name).write_bytes(b"")
+            return {"saved": self.saved, "errors": []}
+
+    with pytest.raises(EdaError) as e:
+        export_all(Empty(), type("Eda", (), {"session": "s1"})(),
+                   tmp_path / "proj")
+    assert "gerber.zip" in str(e.value)
+
+
+def test_export_all_clears_stale_targets(tmp_path):
+    root = tmp_path / "proj"
+    (root / "bom").mkdir(parents=True)
+    stale = root / "bom" / "bom.xlsx"
+    stale.write_bytes(b"old artifact")
+    adapter = FakeExportAdapter(saved=[{"name": "gerber.zip", "size": 1}],
+                                files=[("gerber", "gerber.zip")])
+    with pytest.raises(EdaError) as e:
+        export_all(adapter, type("Eda", (), {"session": "s1"})(), root)
+    assert "bom.xlsx" in str(e.value)
+    assert not stale.exists()
+
+
 def test_export_all_fails_on_editor_error(tmp_path):
     adapter = FakeExportAdapter(errors=["step: boom"])
-    with pytest.raises(RuntimeError) as e:
+    with pytest.raises(EdaError) as e:
         export_all(adapter, type("Eda", (), {"session": "s1"})(), tmp_path / "proj")
     assert "step: boom" in str(e.value)
 
@@ -102,7 +139,7 @@ def test_export_all_fails_on_non_dict_payload(tmp_path):
         def invoke(self, *a, **k):
             return None
 
-    with pytest.raises(RuntimeError):
+    with pytest.raises(EdaError):
         export_all(Bad(), type("Eda", (), {"session": "s1"})(), tmp_path / "proj")
 
 
@@ -118,6 +155,18 @@ def test_cli_export_offline_fallback(tmp_path, capsys):
     assert payload["unverified"]
     text = (root / "netlist.protel").read_text(encoding="utf-8")
     assert "(VCC R1 1 D1 1)" in text
+    assert not any("netlist.json" in u for u in payload["unverified"])
+
+
+def test_cli_export_offline_missing_netlist_is_flagged(tmp_path, capsys):
+    from hwagent import cli
+
+    root = _project(tmp_path)  # no netlist.json
+    rc = cli.main(["export", str(root), "--json"])
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert any("netlist.json 缺失或为空" in u for u in payload["unverified"])
+    assert (root / "netlist.protel").is_file()
 
 
 def test_cli_export_live_failure_is_nonzero(tmp_path, monkeypatch, capsys):
@@ -134,9 +183,12 @@ def test_cli_export_live_failure_is_nonzero(tmp_path, monkeypatch, capsys):
                         lambda self, session, js, timeout_ms=120_000:
                         {"saved": [], "errors": ["gerber: boom"]})
     rc = cli.main(["export", str(root), "--all", "--json"])
-    assert rc != 0
-    err = capsys.readouterr().err
-    assert "导出失败" in err and "gerber: boom" in err
+    assert rc == 1
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    assert payload["command"] == "export"
+    assert "导出失败" in payload["error"] and "gerber: boom" in payload["error"]
+    assert "导出失败" in captured.err and "gerber: boom" in captured.err
 
 
 def test_cli_export_live_success(tmp_path, monkeypatch, capsys):

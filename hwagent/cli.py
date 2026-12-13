@@ -111,7 +111,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     e = sub.add_parser("export", help="导出 Gerber/BOM/坐标/STEP/预览图（离线回退 Protel 网表）")
     e.add_argument("project")
-    e.add_argument("--all", action="store_true", help="导出全部制造文件")
+    e.add_argument("--all", action="store_true",
+                   help="导出全部制造文件（当前为默认行为）")
     e.add_argument("--netlist", default="protel", choices=["protel"],
                    help="离线回退网表格式")
     e.add_argument("--json", action="store_true")
@@ -439,6 +440,7 @@ def cmd_revise(args) -> int:
 
 
 def cmd_export(args) -> int:
+    from .eda.base import EdaError
     from .eda.export import export_all
     from .eda.lceda import LcedaAdapter
     from .eda.project import EdaProject
@@ -453,16 +455,28 @@ def cmd_export(args) -> int:
         session = adapter.open(eda_file)
         try:
             eda = EdaProject(folder, eda_file, "", session, {}, {}, {})
-            payload.update(export_all(adapter, eda, project.root))
+            try:
+                payload.update(export_all(adapter, eda, project.root))
+            except EdaError as e:
+                # Domain failure: emit a structured payload under --json, then
+                # let main() report the error and map it to exit code 1.
+                if args.json:
+                    print(json.dumps({"command": "export", "error": str(e)},
+                                     ensure_ascii=False, indent=2))
+                raise
             payload["eda"] = True
         finally:
             adapter.close(session)
     else:
-        netlist = project.read_json("netlist") or {"nets": {}}
+        netlist = project.read_json("netlist")
+        unverified = ["嘉立创EDA 未安装或无 project.eprj3；仅导出 Protel 网表"]
+        if not isinstance(netlist, dict) or not netlist.get("nets"):
+            netlist = {"nets": {}}
+            unverified.append("netlist.json 缺失或为空")
         out = project.root / f"netlist.{args.netlist}"
-        out.write_text(to_protel(netlist), encoding="utf-8")
+        atomic_write_text(out, to_protel(netlist))
         payload["netlist"] = out.name
-        payload["unverified"] = ["嘉立创EDA 未安装或无 project.eprj3；仅导出 Protel 网表"]
+        payload["unverified"] = unverified
 
     def human(p):
         if p["eda"]:

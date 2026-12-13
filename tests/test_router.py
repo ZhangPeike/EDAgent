@@ -416,15 +416,27 @@ def test_first_pad_under_foreign_keepout_never_seeds_foreign_cell():
         _assert_clearance(res, 6.0, pads)
 
 
+def _ref_nudge(ref: str) -> float:
+    """Deterministic x nudge so refs sharing a placement column stay distinct.
+
+    The real placer may put two parts at the same x in different rows. A
+    per-net rail ignores y, so without this two same-net pads would collapse
+    onto one point, which no real board has and which would hide a missing
+    connection.
+    """
+    return float((sum((i + 1) * ord(ch) for i, ch in enumerate(ref)) % 7) * 20)
+
+
 def _synthetic_pads(board, placements):
     """One pad per netlist member, on a deterministic per-net rail.
 
     The 555 parts are packed into a thin top band by the placer, so a full pad
     fan around each placement makes every net fight for the same few rows.
     Instead each net gets its own horizontal rail (sorted net name), with each
-    pad's x anchored to the owning part's placement. This still feeds every
-    netlist member through the real router and exercises multi-net clearance
-    without depending on the decorative packer.
+    pad's x anchored to the owning part's placement (plus a per-ref nudge, see
+    ``_ref_nudge``). This still feeds every netlist member through the real
+    router and exercises multi-net clearance without depending on the
+    decorative packer.
     """
     pads = []
     lane_step = 70.0
@@ -438,7 +450,8 @@ def _synthetic_pads(board, placements):
         for ref, pins in by_ref.items():
             uniq = sorted(set(pins))
             for idx, pin in enumerate(uniq):
-                x = placements[ref].x + (idx - (len(uniq) - 1) / 2.0) * dup_step
+                x = (placements[ref].x + _ref_nudge(ref)
+                     + (idx - (len(uniq) - 1) / 2.0) * dup_step)
                 pads.append(PadInfo(ref, pin, x, y, 20, 20, net, 1))
     return pads
 

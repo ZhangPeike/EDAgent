@@ -1,17 +1,25 @@
-"""Package -> approximate courtyard size in mil. Conservative, deterministic."""
+"""Package -> courtyard size in mil. Conservative, deterministic.
+
+A courtyard must cover the footprint's real pad extents, not just its body:
+the live 555 pads showed 0805 copper spanning ~134x55 mil and SOIC-8 ~173x276.
+Using body-sized boxes left foreign pads overlapping between neighbouring
+parts, which makes a placement unroutable (the A* router cannot seed and the
+editor autorouter seals the pads). Each value below is the live pad extent
+plus copper clearance on every side.
+"""
 from __future__ import annotations
 
 _SIZES = {
-    "0805": (80, 50),
-    "SOT-23-3": (110, 60),
-    "SOT-23-6": (110, 70),
-    "SOIC-8": (200, 160),
-    "SOP-8": (200, 160),
-    "ESOP-8": (200, 200),
-    "USB-C-SMD": (350, 300),
-    "HDR-TH-4P": (400, 120),
-    "SW-SMD-4P": (200, 200),
-    "LED-SMD-4P": (90, 90),
+    "0805": (150, 75),
+    "SOT-23-3": (140, 120),
+    "SOT-23-6": (140, 120),
+    "SOIC-8": (210, 300),
+    "SOP-8": (210, 300),
+    "ESOP-8": (210, 300),
+    "USB-C-SMD": (420, 290),
+    "HDR-TH-4P": (440, 140),
+    "SW-SMD-4P": (220, 220),
+    "LED-SMD-4P": (140, 80),
 }
 
 

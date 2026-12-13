@@ -6,7 +6,9 @@ import re
 from pathlib import Path
 
 from ..eda.base import EdaError
-from .emit import emit_place_js, pad_geometry, pad_shape_type
+from .emit import (emit_editor_autoroute_js, emit_place_js, emit_routes_js,
+                   pad_geometry, pad_shape_type)
+from .router import PadInfo, route
 
 _COMPONENT_RECORD = re.compile(r'"type"\s*:\s*"COMPONENT"')
 
@@ -154,3 +156,44 @@ def write_pcb(adapter, eda, board_doc: dict, placements: dict,
     if _format_failed(v):
         raise EdaError(f"PCB 格式校验失败: {json.dumps(v, ensure_ascii=False)[:300]}")
     return out
+
+
+def _net_members(netlist: dict) -> dict:
+    """Accept ``{net: members}`` or a netlist document carrying ``nets``.
+
+    ``netlist.build`` returns a document (``refs``/``nets``/``pin_map``/
+    ``nc_pins``); passing that straight to the router would treat document
+    keys as net names and force the fallback on every board.
+    """
+    nets = netlist.get("nets") if isinstance(netlist, dict) else None
+    if isinstance(nets, dict):
+        return nets
+    return netlist if isinstance(netlist, dict) else {}
+
+
+def route_and_emit(adapter, eda, board_doc: dict, pads: list[dict],
+                   netlist: dict, allow_editor_fallback: bool = True) -> dict:
+    pinfos = [PadInfo(p["ref"], p["pin"], p["x"], p["y"], p["w"], p["h"],
+                      p["net"], p.get("layer", 1)) for p in pads]
+    result = route(board_doc, pinfos, _net_members(netlist))
+    rats: list[str] = []
+    used_fallback = False
+    if result.unrouted and allow_editor_fallback:
+        out = adapter.invoke(eda.session, emit_editor_autoroute_js(board_doc),
+                             timeout_ms=300_000)
+        rats = out.get("rats") or []
+        used_fallback = True
+        result.used_editor_fallback = True
+        # A successful fallback supersedes own-router failures. If ratlines
+        # remain, keep them visible together with the nets we already knew
+        # were unrouted: never hide an unrouted net.
+        result.unrouted = ([] if not rats
+                           else sorted(set(result.unrouted) | set(rats)))
+    else:
+        out = adapter.invoke(eda.session, emit_routes_js(result, board_doc),
+                             timeout_ms=300_000)
+        rats = out.get("rats") or []
+        result.unrouted = sorted(set(result.unrouted) | set(rats))
+    return {"tracks": len(result.tracks), "vias": len(result.vias),
+            "rats": rats, "unrouted": result.unrouted,
+            "used_editor_fallback": used_fallback}

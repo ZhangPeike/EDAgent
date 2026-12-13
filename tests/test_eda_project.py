@@ -1,10 +1,10 @@
-import json
+import os
 import shutil
 from pathlib import Path
 
 import pytest
 
-from hwagent.eda.project import EdaProject, scaffold
+from hwagent.eda.project import EdaError, scaffold
 
 
 class FakeAdapter:
@@ -53,6 +53,7 @@ def test_scaffold_copies_and_reuses_docs(tmp_path):
     assert eda.file.exists()
     assert eda.schematic["name"] == "Schematic1"
     assert eda.pcb["name"] == "PCB1"
+    assert eda.doc_counts == {"schematics": 1, "pcbs": 1}
     assert not (root / "hwagent-test-abcd1234").exists()  # original cleaned
     eda.close(adapter)
 
@@ -62,15 +63,24 @@ def test_scaffold_refuses_existing_target(tmp_path):
     root.mkdir()
     (tmp_path / "workspace" / "project.eprj3").mkdir(parents=True)
     adapter = FakeAdapter(root, "hwagent-test-abcd1234")
-    with pytest.raises(Exception):
+    with pytest.raises(EdaError):
         scaffold(adapter, tmp_path / "workspace", "test")
 
 
-@pytest.mark.skipif(shutil.which("lceda-pro") is None,
-                    reason="嘉立创EDA CLI 未安装")
+skip_live = (shutil.which("lceda-pro") is None
+             or os.environ.get("HWAGENT_EDA") == "0")
+
+
+@pytest.mark.skipif(skip_live, reason="嘉立创EDA CLI 未安装或被 HWAGENT_EDA=0 禁用")
 def test_scaffold_live(tmp_path):
     from hwagent.eda.lceda import LcedaAdapter
-    eda = scaffold(LcedaAdapter(), tmp_path, "hwagent-live")
-    assert eda.file.exists()
-    assert eda.schematic["page"]["name"] == "P1"
-    eda.close(LcedaAdapter())
+    adapter = LcedaAdapter()
+    eda = None
+    try:
+        eda = scaffold(adapter, tmp_path, "hwagent-live")
+        assert eda.file.exists()
+        assert eda.schematic["page"]["name"] == "P1"
+        assert eda.doc_counts == {"schematics": 1, "pcbs": 1}
+    finally:
+        if eda is not None:
+            eda.close(adapter)

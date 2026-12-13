@@ -64,26 +64,69 @@ def _seg_seg_dist(p1, p2, p3, p4):
                _pt_seg_dist(p4[0], p4[1], p1[0], p1[1], p2[0], p2[1]))
 
 
-def _assert_clearance(res, clearance):
-    """Different-net copper on the same layer must be >= clearance apart."""
+def _point_in_rect(px, py, rect, eps=1e-6):
+    x0, y0, x1, y1 = rect
+    return x0 - eps <= px <= x1 + eps and y0 - eps <= py <= y1 + eps
+
+
+def _seg_rect_dist(a, b, rect):
+    """Shortest distance between segment ``a-b`` and an axis-aligned rect."""
+    if _point_in_rect(a[0], a[1], rect) or _point_in_rect(b[0], b[1], rect):
+        return 0.0
+    x0, y0, x1, y1 = rect
+    corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+    return min(_seg_seg_dist(a, b, corners[i], corners[(i + 1) % 4])
+               for i in range(4))
+
+
+def _pad_rect(p):
+    return (p.x - p.w / 2, p.y - p.h / 2, p.x + p.w / 2, p.y + p.h / 2)
+
+
+def _assert_clearance(res, clearance, pads=()):
+    """Different-net copper on the same layer must be >= clearance apart.
+
+    Covers track/via-vs-track/via (edge-to-edge using both half widths) and
+    track/via-vs-pad copper. Pad clearance is edge-to-edge: the pad is a
+    rectangle, so the routed item's centreline must stay
+    ``clearance + item_half_width`` from the pad edge.
+    """
     per_layer = {1: [], 2: []}
     for t in res.tracks:
-        per_layer[t.layer].append((t.net, (t.x1, t.y1), (t.x2, t.y2), t.width / 2))
+        per_layer[t.layer].append(("T", t.net, (t.x1, t.y1), (t.x2, t.y2),
+                                   t.width / 2))
     for v in res.vias:
         for layer in (1, 2):
             per_layer[layer].append(
-                (v.net, (v.x, v.y), (v.x, v.y), v.diameter / 2))
+                ("V", v.net, (v.x, v.y), (v.x, v.y), v.diameter / 2))
+    for p in pads:
+        if not p.net:
+            continue
+        layer = p.layer if p.layer in (1, 2) else 1
+        per_layer[layer].append(("PAD", p.net, None, _pad_rect(p), 0.0))
     for layer, items in per_layer.items():
         for i in range(len(items)):
             for j in range(i + 1, len(items)):
-                net_a, a1, a2, ra = items[i]
-                net_b, b1, b2, rb = items[j]
+                ka, net_a, a1, a2, ra = items[i]
+                kb, net_b, b1, b2, rb = items[j]
                 if net_a == net_b:
                     continue
-                d = _seg_seg_dist(a1, a2, b1, b2)
-                assert d >= clearance + ra + rb - 1e-6, (
+                if ka == "PAD" and kb == "PAD":
+                    # Foreign pad-to-pad placement is out of the router's
+                    # control; only routed copper is audited.
+                    continue
+                if ka == "PAD":
+                    d = _seg_rect_dist(b1, b2, a2)
+                    need = clearance + rb
+                elif kb == "PAD":
+                    d = _seg_rect_dist(a1, a2, b2)
+                    need = clearance + ra
+                else:
+                    d = _seg_seg_dist(a1, a2, b1, b2)
+                    need = clearance + ra + rb
+                assert d >= need - 1e-6, (
                     f"layer {layer}: nets {net_a}/{net_b} only {d:.2f} mil apart "
-                    f"(need {clearance + ra + rb:.2f})")
+                    f"(need {need:.2f})")
 
 
 class _DSU:
@@ -180,7 +223,7 @@ def test_two_pad_net_routes():
     assert res.unrouted == []
     assert res.tracks
     _assert_connectivity(res, pads, {"N1"})
-    _assert_clearance(res, 6.0)
+    _assert_clearance(res, 6.0, pads)
 
 
 def test_wall_detours():
@@ -195,7 +238,7 @@ def test_wall_detours():
                                         "N2": [f"WALL.{i}" for i in range(len(wall))]})
     assert res.unrouted == []
     assert res.tracks
-    _assert_clearance(res, 6.0)
+    _assert_clearance(res, 6.0, pads + wall)
 
 
 def test_crossing_uses_via():
@@ -209,7 +252,7 @@ def test_crossing_uses_via():
     assert res.vias
     # the two nets must never share a copper-adjacent cell: enforced
     # geometrically, including via radius.
-    _assert_clearance(res, 6.0)
+    _assert_clearance(res, 6.0, pads)
     _assert_connectivity(res, pads, {"A", "B"})
 
 
@@ -231,6 +274,37 @@ def test_layer2_pad_routes_on_layer2():
     assert all(t.layer == 2 for t in res.tracks)
     assert not [t for t in res.tracks if t.layer == 1]
     assert res.vias == []
+
+
+def test_gnd_pad_is_an_obstacle():
+    pads = [PadInfo("U1", "1", -200, 0, 40, 40, "N1", 1),
+            PadInfo("U2", "1", 200, 0, 40, 40, "N1", 1),
+            # GND copper sits directly on the straight path between the pads.
+            PadInfo("G1", "1", 0, 0, 40, 40, "GND", 1)]
+    res = route(_board(), pads, {"N1": ["U1.1", "U2.1"], "GND": ["G1.1"]})
+    assert res.unrouted == []
+    assert res.tracks
+    # No signal copper may enter the GND pad or come closer than clearance.
+    gnd = pads[2]
+    for t in res.tracks:
+        d = _seg_rect_dist((t.x1, t.y1), (t.x2, t.y2), _pad_rect(gnd))
+        assert d >= 6.0 + t.width / 2 - 1e-6, (
+            f"track too close to GND pad: {d:.2f} mil")
+    _assert_clearance(res, 6.0, pads)
+    _assert_connectivity(res, pads, {"N1"})
+
+
+def test_mixed_layer_pair_uses_via():
+    pads = [PadInfo("U1", "1", -200, 0, 40, 40, "N1", 1),
+            PadInfo("U2", "1", 200, 0, 40, 40, "N1", 2)]
+    res = route(_board(), pads, {"N1": ["U1.1", "U2.1"]})
+    assert res.unrouted == []
+    assert res.vias, "a layer-1 pad and a layer-2 pad must be joined by a via"
+    # The layer change must happen at the layer-2 pad (one grid step tolerance).
+    u2 = pads[1]
+    assert any(hypot(v.x - u2.x, v.y - u2.y) <= 10 + 1e-6 for v in res.vias)
+    _assert_clearance(res, 6.0, pads)
+    _assert_connectivity(res, pads, {"N1"})
 
 
 def _synthetic_pads(board, placements):
@@ -284,4 +358,4 @@ def test_555_signal_nets_route():
 
     routed = {p.net for p in pads if p.net and p.net != "GND"}
     _assert_connectivity(res, pads, routed)
-    _assert_clearance(res, 6.0)
+    _assert_clearance(res, 6.0, pads)

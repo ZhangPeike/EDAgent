@@ -1,7 +1,10 @@
 """2-layer grid A* maze router.
 
 - 10 mil grid, 6 mil clearance by default.
-- GND is skipped (handled by pours); other nets get tracks.
+- GND is not routed (handled by pours); other nets get tracks. GND pads are
+  still copper, so they are marked as obstacles on the grid.
+- Every pad keep-out is expanded for the widest routing net, so a track of any
+  other net can pass without violating clearance.
 - Each net is routed as a chain: each next pad connects to the existing tree.
 - Clearance is modelled with keep-out halos: every track cell, via and pad
   claims a Chebyshev halo sized from its half-width plus the clearance, so two
@@ -65,6 +68,11 @@ class RouteResult:
 # cell carrying it is never free (see ``_Grid.free``).
 _EDGE = "\x00EDGE"
 
+# Half-width of the widest track the router can emit (32 mil power), in mil.
+# Pad keep-outs are sized for this width so that any net can pass a foreign pad
+# legally, independent of which net owns the pad or the route.
+MAX_ROUTE_HALF = 32.0 / 2.0
+
 
 def _halo(width: float, clearance: float, step: int) -> int:
     """Chebyshev halo (in cells) needed for a shape of ``width``."""
@@ -117,6 +125,10 @@ class _Grid:
         if not self.inb(ix, iy):
             return False
         s = self.owner[layer][ix][iy]
+        # GND pads are copper obstacles: no routed signal net may enter them.
+        # Routing never uses net == "GND", so this is a hard block.
+        if "GND" in s and net != "GND":
+            return False
         # Strict: a cell is usable only when it is empty or owned solely by
         # this net. Cells shared with any other net (or the edge) are blocked.
         return not s or s == {net}
@@ -312,12 +324,17 @@ def _route_one(grid, net, pads, clearance):
 
 
 def _mark_pads(grid, pads, clearance):
-    for p in pads:
-        if not p.net or p.net == "GND":
+    # GND pads are copper and must block tracks. Mark them first: ``claim`` only
+    # fills empty cells, so a later signal pad's halo must never swallow a GND
+    # cell that a signal track could then be routed through.
+    ordered = sorted(pads, key=lambda p: (0 if p.net == "GND" else 1))
+    for p in ordered:
+        if not p.net:
             continue
-        tw = _width(p.net)
-        hx = p.w / 2.0 + clearance + tw / 2.0
-        hy = p.h / 2.0 + clearance + tw / 2.0
+        # Expand for the widest routing net, not this pad's own net width: any
+        # foreign track may pass here and needs clearance + its half-width.
+        hx = p.w / 2.0 + clearance + MAX_ROUTE_HALF
+        hy = p.h / 2.0 + clearance + MAX_ROUTE_HALF
         layers = (p.layer,) if p.layer in (1, 2) else (1, 2)
         grid.mark_rect(p.x - hx, p.y - hy, p.x + hx, p.y + hy, p.net, layers)
 

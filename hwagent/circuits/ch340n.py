@@ -48,10 +48,10 @@ def build_ch340n(spec_doc: dict) -> CircuitDesign:
 
     instances = {
         "U1": {"kind": "ic", "value": "CH340N", "rail": "+5V",
-               "current_ma": 12, "uart": {"tx": "TXD", "rx": "RXD"}},
+               "current_ma": 12, "uart": {"tx": "6", "rx": "7"}},
         "J1": {"kind": "connector", "value": "TYPE-C-31-M-12"},
         "J2": {"kind": "connector", "value": "PZ254-1-04-Z-8.5",
-               "uart": {"tx": "TXD", "rx": "RXD"}},
+               "uart": {"tx": "4", "rx": "3"}},
         "C1": {"kind": "cap", "value": "100nF"},
         "C2": {"kind": "cap", "value": "100nF"},
         "R1": {"kind": "resistor", "value": "5.1k", "value_ohm": 5100},

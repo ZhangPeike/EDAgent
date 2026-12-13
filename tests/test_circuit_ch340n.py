@@ -7,8 +7,8 @@ def test_ch340n_design_shape():
     d = build("ch340n_usb_uart_v1", spec)
     refs = {p.ref for p in d.parts}
     assert {"U1", "J1", "J2", "D1", "D2", "D3"} <= refs
-    assert d.instances["U1"]["uart"] == {"tx": "TXD", "rx": "RXD"}
-    assert d.instances["J2"]["uart"] == {"tx": "TXD", "rx": "RXD"}
+    assert d.instances["U1"]["uart"] == {"tx": "6", "rx": "7"}
+    assert d.instances["J2"]["uart"] == {"tx": "4", "rx": "3"}
     assert d.uart_links == [{"a": "U1", "b": "J2"}]
 
 
@@ -17,3 +17,26 @@ def test_ch340n_uart_cross_nets():
     d = build("ch340n_usb_uart_v1", spec)
     assert "U1.6" in d.nets["UART_TX"] and "J2.3" in d.nets["UART_TX"]
     assert "U1.7" in d.nets["UART_RX"] and "J2.4" in d.nets["UART_RX"]
+
+
+def test_uart_cross_rule_actually_runs():
+    from hwagent.board import board_from_dict
+    from hwagent.knowledge.checks import op_uart_cross
+
+    spec = plan("CH340N 转串口")
+    d = build("ch340n_usb_uart_v1", spec)
+    doc = {"kind": "board-model", "board": {"name": "x"},
+           "instances": d.instances, "nets": d.nets,
+           "uart_links": d.uart_links}
+    board = board_from_dict(doc)
+    assert op_uart_cross(board, {}) == []
+
+    swapped = {k: dict(v) for k, v in d.instances.items()}
+    swapped["J2"] = dict(swapped["J2"])
+    swapped["J2"]["uart"] = {"tx": "3", "rx": "4"}
+    bad = board_from_dict({"kind": "board-model", "board": {"name": "x"},
+                           "instances": swapped, "nets": d.nets,
+                           "uart_links": d.uart_links})
+    violations = op_uart_cross(bad, {})
+    assert violations
+    assert violations[0]["scope"] == "U1<->J2"

@@ -9,7 +9,7 @@ _SIZES = {
     "SOP-8": (200, 160),
     "ESOP-8": (200, 200),
     "USB-C-SMD": (350, 300),
-    "HDR-TH-4P": (220, 140),
+    "HDR-TH-4P": (400, 120),
     "SW-SMD-4P": (200, 200),
     "LED-SMD-4P": (90, 90),
 }
@@ -17,13 +17,14 @@ _SIZES = {
 
 def package_size_mil(package: str) -> tuple[float, float]:
     pkg = str(package or "")
+    up = pkg.upper()
     for key in sorted(_SIZES, key=len, reverse=True):
-        if pkg.upper().startswith(key.upper()):
+        if up.startswith(key.upper()):
             return _SIZES[key]
-    if "SOIC-8" in pkg or "SOP-8" in pkg:
+    if "SOIC-8" in up or "SOP-8" in up:
         return _SIZES["SOIC-8"]
-    if pkg.startswith("HDR"):
+    if up.startswith("HDR"):
         return _SIZES["HDR-TH-4P"]
-    if pkg.startswith("LED"):
+    if up.startswith("LED"):
         return _SIZES["LED-SMD-4P"]
     return (120, 120)

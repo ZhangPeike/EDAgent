@@ -25,6 +25,29 @@ def _box(p: Placement, w: float, h: float):
     return (p.x - w / 2, p.y - h / 2, p.x + w / 2, p.y + h / 2)
 
 
+EDGE_MARGIN = 20.0  # mil between an anchored courtyard and the board outline
+_TOL = 1e-6
+
+
+def _check_anchored(ref: str, box, bounds, occupied) -> None:
+    """Fail closed if an edge-anchored courtyard leaves the outline or overlaps.
+
+    ``bounds`` is the board rectangle ``(x0, y0, x1, y1)`` in mil. Anchored
+    parts must keep ``EDGE_MARGIN`` clearance from every board edge.
+    """
+    x0, y0, x1, y1 = bounds
+    fits = (box[0] >= x0 + EDGE_MARGIN - _TOL
+            and box[2] <= x1 - EDGE_MARGIN + _TOL
+            and box[1] >= y0 + EDGE_MARGIN - _TOL
+            and box[3] <= y1 - EDGE_MARGIN + _TOL)
+    if not fits:
+        raise DesignError(
+            f"{ref}: 锚定封装 {box[2] - box[0]:.1f}x{box[3] - box[1]:.1f} mil "
+            f"超出板框（需距边缘至少 {EDGE_MARGIN:.0f} mil）")
+    if any(_overlap(box, o) for o in occupied):
+        raise DesignError(f"{ref}: 锚定封装与已放置元件重叠")
+
+
 def place(board_doc: dict, catalog=None) -> dict[str, Placement]:
     outline = board_doc["board"]["outline"]
     if outline.get("shape") == "circle":
@@ -45,22 +68,29 @@ def place(board_doc: dict, catalog=None) -> dict[str, Placement]:
     left = [r for r in connectors
             if "USB" in str(instances[r].get("package", "")).upper()]
     right = [r for r in connectors if r not in left]
+    bounds = (x0, y0, x1, y1)
     for ref in left[:1]:
         cw, ch = sizes[ref]
-        p = Placement(ref, x0 + cw / 2 + 20, 0, 0)
+        p = Placement(ref, x0 + cw / 2 + EDGE_MARGIN, 0, 0)
+        box = _box(p, cw, ch)
+        _check_anchored(ref, box, bounds, occupied)
         placements[ref] = p
-        occupied.append(_box(p, cw, ch))
+        occupied.append(box)
     for ref in right[:1]:
         cw, ch = sizes[ref]
-        p = Placement(ref, x1 - cw / 2 - 20, 0, 0)
+        p = Placement(ref, x1 - cw / 2 - EDGE_MARGIN, 0, 0)
+        box = _box(p, cw, ch)
+        _check_anchored(ref, box, bounds, occupied)
         placements[ref] = p
-        occupied.append(_box(p, cw, ch))
+        occupied.append(box)
     if switch:
         ref = sorted(switch)[0]
         cw, ch = sizes[ref]
-        p = Placement(ref, x1 - cw / 2 - 20, y0 + ch / 2 + 40, 0)
+        p = Placement(ref, x1 - cw / 2 - EDGE_MARGIN, y0 + ch / 2 + 40, 0)
+        box = _box(p, cw, ch)
+        _check_anchored(ref, box, bounds, occupied)
         placements[ref] = p
-        occupied.append(_box(p, cw, ch))
+        occupied.append(box)
 
     rest = [r for r in instances if r not in placements]
     rest.sort(key=lambda r: (-sizes[r][1], r))

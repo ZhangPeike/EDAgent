@@ -711,7 +711,7 @@ git commit -m "feat(planner): requirements schema + deterministic fallback for 5
 
 **Interfaces:**
 - Consumes: `Config`, `validate_requirements`, `rules_fallback.plan`, `hwagent.errors.UnsupportedRequest`
-- Produces: `llm.propose(prompt, cfg, catalog_keys=None, rules=None) -> dict`; `llm.PlannerUnavailable`; `plan.plan(prompt, cfg, catalog_keys=None, rules=None) -> PlanOutcome`; `PlanOutcome.doc`, `.source` (`"llm"` | `"rules_fallback"`), `.audit: list[dict]`.
+- Produces: `llm.propose(prompt, cfg, catalog_lcsc=None, rules=None) -> dict`; `llm.PlannerUnavailable`; `plan.plan(prompt, cfg, catalog_lcsc=None, rules=None) -> PlanOutcome`; `PlanOutcome.doc`, `.source` (`"llm"` | `"rules_fallback"`), `.audit: list[dict]`.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -775,7 +775,7 @@ def test_llm_rejects_unverified_lcsc(monkeypatch):
     bad = dict(VALID, parts=[{"lcsc": "C999999"}])
     monkeypatch.setattr(llm, "_post_json", lambda *a, **k: bad)
     with pytest.raises(llm.PlannerUnavailable):
-        llm.propose("x", cfg, catalog_keys={"C7707"})
+        llm.propose("x", cfg, catalog_lcsc={"C7707"})
 
 
 def test_orchestrator_falls_back(monkeypatch):
@@ -869,8 +869,18 @@ def _lcsc_refs(doc) -> list[str]:
     return found
 
 
-def propose(prompt: str, cfg: Config, catalog_keys=None, rules=None) -> dict:
-    known = sorted(catalog_keys or [])
+def _enforce_supply_envelope(doc: dict) -> None:
+    inp = ((doc.get("spec") or {}).get("input") or {})
+    vin = inp.get("vin_nominal_v")
+    source = str(inp.get("source", "")).lower()
+    if vin is None or not (4.75 <= float(vin) <= 5.25):
+        raise ValueError(f"不支持的供电电压: {vin} (仅 5V USB)")
+    if "usb" not in source:
+        raise ValueError(f"不支持的供电来源: {source} (仅 USB)")
+
+
+def propose(prompt: str, cfg: Config, catalog_lcsc=None, rules=None) -> dict:
+    known = sorted(catalog_lcsc or [])
     rule_ids = [r.get("id") for r in (rules or []) if r.get("id")]
     user = json.dumps({
         "prompt": prompt,
@@ -887,11 +897,12 @@ def propose(prompt: str, cfg: Config, catalog_keys=None, rules=None) -> dict:
     }
     errors: list[str] = []
     for _ in range(2):
-        doc = _post_json(cfg, payload)
         try:
+            doc = _post_json(cfg, payload)
             validate_requirements(doc)
+            _enforce_supply_envelope(doc)
             for lcsc in _lcsc_refs(doc):
-                if catalog_keys is not None and lcsc not in catalog_keys:
+                if catalog_lcsc is not None and lcsc not in catalog_lcsc:
                     raise ValueError(f"未核验的 LCSC 料号: {lcsc}")
             return doc
         except Exception as e:  # noqa: BLE001 - collect and retry
@@ -918,11 +929,11 @@ class PlanOutcome:
     audit: list[dict] = field(default_factory=list)
 
 
-def plan(prompt: str, cfg: Config, catalog_keys=None, rules=None) -> PlanOutcome:
+def plan(prompt: str, cfg: Config, catalog_lcsc=None, rules=None) -> PlanOutcome:
     audit: list[dict] = []
     if cfg.llm_enabled:
         try:
-            doc = llm.propose(prompt, cfg, catalog_keys=catalog_keys, rules=rules)
+            doc = llm.propose(prompt, cfg, catalog_lcsc=catalog_lcsc, rules=rules)
             audit.append({"event": "llm_accepted", "model": cfg.model})
             return PlanOutcome(doc=doc, source="llm", audit=audit)
         except Exception as e:  # noqa: BLE001 - degrade, never fabricate
@@ -3148,7 +3159,7 @@ def create(prompt: str, out_dir: str | Path, cfg: Config,
     catalog = Catalog.load(cfg.parts_catalog)
     rules = loader.load_rules([cfg.rules_dir])
 
-    outcome = plan(prompt, cfg, catalog_keys=catalog.keys(), rules=rules)
+    outcome = plan(prompt, cfg, catalog_lcsc={p["lcsc"] for p in catalog.entries.values()}, rules=rules)
     project.write_json("proposals/planner.json",
                        {"source": outcome.source, "audit": outcome.audit,
                         "doc": outcome.doc})

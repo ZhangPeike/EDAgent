@@ -24,7 +24,8 @@ class Config:
 
 
 def load_config(path: str | Path | None = None) -> Config:
-    path = Path(path) if path else DEFAULT_CONFIG_PATH
+    env_path = os.environ.get("HWAGENT_CONFIG")
+    path = Path(path) if path else (Path(env_path) if env_path else DEFAULT_CONFIG_PATH)
     doc: dict = {}
     if path.exists():
         loaded = yaml.safe_load(path.read_text(encoding="utf-8"))

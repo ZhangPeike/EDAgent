@@ -1,8 +1,4 @@
-"""CLI: flat verbs `validate` / `rules` / `check` / `learn` / `search`.
-
-Commands other than these are §9 verbs not yet implemented in this slice and
-return exit code 3 so the help surface stays stable.
-"""
+"""CLI: offline hardware pipeline verbs + knowledge/RAG verbs."""
 from __future__ import annotations
 
 import argparse
@@ -12,58 +8,98 @@ from pathlib import Path
 
 from . import __version__
 from .board import load_board
+from .config import load_config
 from .errors import HwagentError, UsageError
 from .knowledge import loader, rag
 from .knowledge.defense import validate_proposal
 from .knowledge.interface_check import check_path
+from .parts.catalog import Catalog
+from .pipeline import create
+from .project import Project
+from .safety import restore
+from .verify.loop import verify_project
 
-STUB_COMMANDS = ["new", "revise", "verify", "export", "status", "board",
-                 "parts", "restore", "sim", "review", "eval", "fw", "app"]
+STUB_COMMANDS = ["revise", "export", "sim", "review", "eval", "fw", "app"]
 
 
 # --------------------------------------------------------------------- parser
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="hwagent", description="HardwareAgent (slice 1: knowledge + rules + RAG)")
+    p = argparse.ArgumentParser(prog="hwagent",
+                                description="HardwareAgent (offline deterministic core)")
     p.add_argument("--version", action="version", version=f"hwagent {__version__}")
     sub = p.add_subparsers(dest="cmd")
 
-    v = sub.add_parser("validate", help="schema + evidence-gate + L2 reference validation")
-    v.add_argument("paths", nargs="+")
-    v.add_argument("--kind", default="auto",
-                   choices=["auto", "knowledge", "rule", "spec", "board", "ledger", "proposal"])
-    v.add_argument("--rules", nargs="+", default=None)
-    v.add_argument("--board", default=None)
-    v.add_argument("--json", action="store_true")
-    v.add_argument("--strict", action="store_true")
+    n = sub.add_parser("new", help="从构想生成工程（离线确定性核心）")
+    n.add_argument("prompt")
+    n.add_argument("-o", "--out", required=True)
+    n.add_argument("--json", action="store_true")
+    n.add_argument("--rules", action="append", default=None)
+    n.add_argument("--catalog", default=None)
+    n.add_argument("--no-llm", action="store_true")
 
-    r = sub.add_parser("rules", help="list the rule catalog (provenance / evidence / status)")
-    r.add_argument("--rules", nargs="+", default=["hardware-knowledge/interfaces"])
-    r.add_argument("--group", default=None)
-    r.add_argument("--executable", action="store_true")
-    r.add_argument("--json", action="store_true")
-
-    c = sub.add_parser("check", help="run interface-check on a board model")
-    c.add_argument("board")
-    c.add_argument("--rules", nargs="+", default=["hardware-knowledge/interfaces"])
-    c.add_argument("--json", action="store_true")
-    c.add_argument("--strict", action="store_true")
-    c.add_argument("--fail-on", default="error", choices=["error", "warning", "info"])
-
-    l = sub.add_parser("learn", help="ingest docs into the RAG store (text layer)")
-    l.add_argument("sources", nargs="*")
-    l.add_argument("--batch", default=None)
-    l.add_argument("--store", default="knowledge_rag_store")
-    l.add_argument("--json", action="store_true")
-    l.add_argument("--status", action="store_true")
-
-    s = sub.add_parser("search", help="BM25 search over the RAG store")
-    s.add_argument("query")
-    s.add_argument("--store", default="knowledge_rag_store")
-    s.add_argument("--top", type=int, default=5)
+    s = sub.add_parser("status", help="查看工程状态")
+    s.add_argument("project")
     s.add_argument("--json", action="store_true")
 
+    b = sub.add_parser("board", help="查看板级语义模型")
+    b.add_argument("project")
+    b.add_argument("--json", action="store_true")
+
+    v = sub.add_parser("verify", help="闭环复验（离线检查）")
+    v.add_argument("project")
+    v.add_argument("--json", action="store_true")
+    v.add_argument("--rules", action="append", default=None)
+    v.add_argument("--catalog", default=None)
+
+    r = sub.add_parser("restore", help="回滚到 checkpoint")
+    r.add_argument("project")
+    r.add_argument("--to", required=True)
+    r.add_argument("--json", action="store_true")
+
+    pt = sub.add_parser("parts", help="器件目录查询（无会话时只读缓存/目录）")
+    pt.add_argument("query", nargs="?", default=None)
+    pt.add_argument("--lcsc", default=None)
+    pt.add_argument("--catalog", default=None)
+    pt.add_argument("--json", action="store_true")
+
+    x = sub.add_parser("validate", help="schema + evidence-gate + L2 reference validation")
+    x.add_argument("paths", nargs="+")
+    x.add_argument("--kind", default="auto",
+                   choices=["auto", "knowledge", "rule", "spec", "board", "ledger",
+                            "proposal"])
+    x.add_argument("--rules", nargs="+", default=None)
+    x.add_argument("--board", default=None)
+    x.add_argument("--json", action="store_true")
+    x.add_argument("--strict", action="store_true")
+
+    x = sub.add_parser("rules", help="list the rule catalog (provenance / evidence / status)")
+    x.add_argument("--rules", nargs="+", default=["hardware-knowledge/interfaces"])
+    x.add_argument("--group", default=None)
+    x.add_argument("--executable", action="store_true")
+    x.add_argument("--json", action="store_true")
+
+    x = sub.add_parser("check", help="run interface-check on a board model")
+    x.add_argument("board")
+    x.add_argument("--rules", nargs="+", default=["hardware-knowledge/interfaces"])
+    x.add_argument("--json", action="store_true")
+    x.add_argument("--strict", action="store_true")
+    x.add_argument("--fail-on", default="error", choices=["error", "warning", "info"])
+
+    x = sub.add_parser("learn", help="ingest docs into the RAG store (text layer)")
+    x.add_argument("sources", nargs="*")
+    x.add_argument("--batch", default=None)
+    x.add_argument("--store", default="knowledge_rag_store")
+    x.add_argument("--json", action="store_true")
+    x.add_argument("--status", action="store_true")
+
+    x = sub.add_parser("search", help="BM25 search over the RAG store")
+    x.add_argument("query")
+    x.add_argument("--store", default="knowledge_rag_store")
+    x.add_argument("--top", type=int, default=5)
+    x.add_argument("--json", action="store_true")
+
     for name in STUB_COMMANDS:
-        sp = sub.add_parser(name, help="(not available in slice 1)")
+        sp = sub.add_parser(name, help="(not available in this slice)")
         sp.add_argument("rest", nargs=argparse.REMAINDER)
     return p
 
@@ -106,6 +142,103 @@ def _print_table(title, columns, rows) -> None:
 
 
 # --------------------------------------------------------------------- commands
+def cmd_new(args) -> int:
+    cfg = load_config()
+    if args.catalog:
+        cfg = type(cfg)(**{**cfg.__dict__, "parts_catalog": args.catalog})
+    if args.rules:
+        cfg = type(cfg)(**{**cfg.__dict__, "rules_dir": args.rules[-1]})
+    if args.no_llm:
+        cfg = type(cfg)(base_url=None, api_key=None, model=cfg.model,
+                        rules_dir=cfg.rules_dir,
+                        parts_catalog=cfg.parts_catalog)
+    res = create(args.prompt, args.out, cfg)
+    payload = res.summary()
+
+    def human(p):
+        print(f"工程: {p['project']['root']}")
+        print(f"器件: {p['project']['instances']}  网络: {p['project']['nets']}  "
+              f"锁定约束: {p['project']['locked_constraints']}")
+        print(f"验证: {'通过' if p['verify']['passed'] else '未通过'}  "
+              f"完整: {p['verify']['complete']}  轮次: {p['verify']['rounds']}")
+        for c in p["verify"]["checks"]:
+            print(f"  {c['status']:10s} {c['name']}")
+        print(f"报告: {p['report']}")
+
+    _emit(payload, args.json, human)
+    return 0 if res.verify.passed else 1
+
+
+def cmd_status(args) -> int:
+    s = Project.load(args.project).status()
+    _emit(s, args.json,
+          lambda p: print(json.dumps(p, ensure_ascii=False, indent=2)))
+    return 0
+
+
+def cmd_board(args) -> int:
+    doc = Project.load(args.project).read_doc("board")
+    payload = {"instances": len(doc.get("instances", {})),
+               "nets": len(doc.get("nets", {})),
+               "board": doc.get("board", {}),
+               "nets_detail": {n: len(m) for n, m in doc.get("nets", {}).items()}}
+    _emit(payload, args.json,
+          lambda p: print(json.dumps(p, ensure_ascii=False, indent=2)))
+    return 0
+
+
+def cmd_verify(args) -> int:
+    from .report.html import render_report
+    from .verify.loop import selection_from_board
+    project = Project.load(args.project)
+    cfg = load_config()
+    catalog_path = args.catalog or cfg.parts_catalog
+    rules = args.rules or [cfg.rules_dir]
+    catalog = Catalog.load(catalog_path)
+    result = verify_project(project, rules, catalog)
+    project.write_json("verify.json", result.to_dict())
+    board = project.read_doc("board")
+    ledger = project.read_doc("constraints")
+    selection = result.final_selection or selection_from_board(board, catalog)
+    html = render_report(title=f"{project.name} · hwagent",
+                         verify=result.to_dict(), board=board, ledger=ledger,
+                         bom=selection.bom(),
+                         assumptions=board.get("assumptions", []))
+    project.path("report").write_text(html, encoding="utf-8")
+    _emit(result.to_dict(), args.json,
+          lambda p: print(json.dumps(p, ensure_ascii=False, indent=2)))
+    return 0 if result.passed else 1
+
+
+def cmd_restore(args) -> int:
+    log = restore(args.project, args.to)
+    _emit({"command": "restore", **log}, args.json,
+          lambda p: print(f"已回滚 {len(p['files'])} 个文件"))
+    return 0
+
+
+def cmd_parts(args) -> int:
+    cfg = load_config()
+    catalog = Catalog.load(args.catalog or cfg.parts_catalog)
+    if args.lcsc:
+        part = catalog.by_lcsc(args.lcsc)
+        if part is None:
+            raise UsageError(f"目录中没有 {args.lcsc}")
+        _emit({"command": "parts", "part": part}, args.json,
+              lambda p: print(json.dumps(p, ensure_ascii=False, indent=2)))
+        return 0
+    if not args.query:
+        raise UsageError("需要关键词或 --lcsc")
+    rows = [{"key": p["key"], "lcsc": p["lcsc"], "mpn": p["mpn"],
+             "package": p["package"], "price_cny": p["price_cny"],
+             "price_source": p["price_source"], "verified_at": p["verified_at"]}
+            for p in catalog.search(args.query)]
+    payload = {"command": "parts", "count": len(rows), "results": rows}
+    _emit(payload, args.json,
+          lambda p: print(json.dumps(p, ensure_ascii=False, indent=2)))
+    return 0
+
+
 def cmd_validate(args) -> int:
     if args.kind == "proposal":
         return _validate_proposals(args)
@@ -272,11 +405,18 @@ def cmd_search(args) -> int:
 
 
 def cmd_stub(args) -> int:
-    print(f"hwagent: '{args.cmd}' is not available in slice 1", file=sys.stderr)
+    print(f"hwagent: '{args.cmd}' is not available in this slice",
+          file=sys.stderr)
     return 3
 
 
 HANDLERS = {
+    "new": cmd_new,
+    "status": cmd_status,
+    "board": cmd_board,
+    "verify": cmd_verify,
+    "restore": cmd_restore,
+    "parts": cmd_parts,
     "validate": cmd_validate,
     "rules": cmd_rules,
     "check": cmd_check,

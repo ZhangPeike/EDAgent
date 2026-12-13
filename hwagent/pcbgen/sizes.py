@@ -18,7 +18,10 @@ _SIZES = {
     "ESOP-8": (210, 300),
     "USB-C-SMD": (420, 290),
     "HDR-TH-4P": (440, 140),
-    "SW-SMD-4P": (220, 220),
+    # Live pads at x=342.4/578.7 about centre 460.6 -> +/-118 mil plus pad
+    # width; 220 under-sized the footprint and pushed the right pads into the
+    # board outline when edge-anchored.
+    "SW-SMD-4P": (300, 220),
     "LED-SMD-4P": (140, 80),
 }
 

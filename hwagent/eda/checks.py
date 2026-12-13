@@ -14,11 +14,21 @@ try {
   const tab = await eda.dmt_EditorControl.openDocument(sch.page[0].uuid);
   if (tab) { await eda.dmt_EditorControl.waitForDocumentReady(tab, 60000);
              await eda.dmt_EditorControl.activateDocument(tab); }
-  res.erc_ok = await eda.sch_Drc.check(true, false, false);
-  const details = await eda.sch_Drc.check(true, false, true);
-  res.erc_count = Array.isArray(details) ? details.length : 0;
-  res.erc_rules = Array.isArray(details)
-    ? [...new Set(details.map(v => v.rule))] : [];
+  const ercDetails = await eda.sch_Drc.check(true, false, true);
+  res.erc_count = Array.isArray(ercDetails) ? ercDetails.length : 0;
+  res.erc_rules = Array.isArray(ercDetails)
+    ? [...new Set(ercDetails.map(v => v && v.rule).filter(Boolean))] : [];
+  // Strict boolean mode treats warnings as failures (editor docs). Gate on
+  // fatal/error only; unknown/string codes fail closed.
+  const ercFatal = v => !v || typeof v === 'string' || v.type !== 'warn';
+  if (Array.isArray(ercDetails)) {
+    res.erc_errors = ercDetails.filter(ercFatal).length;
+    res.erc_warnings = ercDetails.filter(
+      v => v && typeof v === 'object' && v.type === 'warn').length;
+    res.erc_ok = res.erc_errors === 0;
+  } else {
+    res.erc_ok = await eda.sch_Drc.check(true, false, false);
+  }
 } catch (e) { res.errors.push('erc: ' + String(e).slice(0, 160)); }
 try {
   const pcbs = await eda.dmt_Pcb.getAllPcbsInfo();
@@ -170,10 +180,18 @@ def _drc_error_counts(raw: dict) -> tuple[int, int]:
 def run_eda_checks(adapter, eda, board_doc: dict) -> list[EdaCheckResult]:
     raw = adapter.invoke(eda.session, CHECK_JS, timeout_ms=300_000)
     checks: list[EdaCheckResult] = []
+    erc_errors = raw.get("erc_errors")
+    if isinstance(erc_errors, bool) or not isinstance(erc_errors, (int, float)):
+        erc_ok = bool(raw.get("erc_ok"))
+    else:
+        # Verbose ERC is available: fatal/error count decides, warnings do not.
+        erc_ok = int(erc_errors) == 0
     checks.append(EdaCheckResult(
-        "eda_erc", bool(raw.get("erc_ok")),
+        "eda_erc", erc_ok,
         [{"rules": raw.get("erc_rules") or [],
-          "count": raw.get("erc_count", 0)}] + _errors(raw, "erc:")))
+          "count": raw.get("erc_count", 0),
+          "errors": erc_errors,
+          "warnings": raw.get("erc_warnings", 0)}] + _errors(raw, "erc:")))
     details = raw.get("drc_details") or []
     drc_errors = _errors(raw, "drc:")
     netlist_errors, other_errors = _drc_error_counts(raw)

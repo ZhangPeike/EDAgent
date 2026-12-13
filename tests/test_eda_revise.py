@@ -1,0 +1,287 @@
+"""Offline regressions for the targeted EDA revision patch.
+
+The live editor verdicts live in ``tests/test_eda_e2e.py``; these tests pin the
+deterministic parts: only changed pins are removed, new parts are placed in
+free space, and a patch failure is reported as a failure (never a fake pass).
+"""
+from __future__ import annotations
+
+import copy
+import json
+from pathlib import Path
+
+import pytest
+
+from hwagent.config import Config
+from hwagent.eda.base import EdaError
+from hwagent.eda.revise import (_box, _overlap, _place_added_pcb, patch_eda)
+from hwagent.parts.catalog import Catalog
+from hwagent.pcbgen.placer import place
+from hwagent.pcbgen.sizes import package_size_mil
+from hwagent.pipeline import create
+from hwagent.revise import _add_button, _add_rgb, revise
+
+ROOT = Path(__file__).resolve().parents[1]
+CFG = Config(parts_catalog=str(ROOT / "hardware-knowledge/parts/catalog.json"),
+             rules_dir=str(ROOT / "hardware-knowledge/interfaces"))
+
+
+class FakeEda:
+    def __init__(self, session: str = "s1"):
+        self.session = session
+
+
+class FakePatchAdapter:
+    """Dispatch canned editor replies by JS marker and record the jobs."""
+
+    available = True
+
+    def __init__(self):
+        self.jobs: list[dict] = []
+        self.invokes: list[str] = []
+
+    @staticmethod
+    def _job(js: str) -> dict:
+        return json.loads(js.split("const JOB = ", 1)[1].split(";\n", 1)[0])
+
+    def invoke(self, session, js, timeout_ms=120_000):
+        self.invokes.append(js)
+        if "sch_SourcePrimitiveComponent.add" in js:
+            job = self._job(js)
+            self.jobs.append({"kind": "schematic", **job})
+            mapped = []
+            for c in job["changed"]:
+                mapped.append({"ref": c["ref"], "pin": c["pin"],
+                               "net": c["net"], "componentId": c["componentId"],
+                               "wireId": "w-changed", "labelId": "l-changed"})
+            for p in job["add"]:
+                for pin, net in p["pins"].items():
+                    mapped.append({"ref": p["ref"], "pin": pin, "net": net,
+                                   "componentId": "c-" + p["ref"],
+                                   "wireId": "w-new", "labelId": "l-new"})
+            return {"removed": len(job["remove"]), "added": len(job["add"]),
+                    "errors": [], "map": mapped}
+        if "pcb_PrimitiveComponent.create" in js:
+            job = self._job(js)
+            self.jobs.append({"kind": "pcb", **job})
+            pads = []
+            for p in job["parts"]:
+                for pin, net in p["pins"].items():
+                    pads.append({"ref": p["ref"], "pin": pin,
+                                 "x": p["x"], "y": p["y"],
+                                 "shape": ["RECT", 40, 40], "net": net,
+                                 "layer": 1})
+            return {"added": len(job["parts"]), "pads": pads, "errors": []}
+        if "startAutoRouting" in js:
+            job = self._job(js)
+            self.jobs.append({"kind": "autoroute", **job})
+            return {"state": "completed", "rats": [], "errors": []}
+        if "getAllPinsByPrimitiveId" in js:
+            return {"pads": [], "errors": []}
+        return {}
+
+
+def _runtime_parts(board: dict) -> dict:
+    catalog = Catalog.load(CFG.parts_catalog)
+    out = {}
+    for inst in board["instances"].values():
+        part = catalog.by_lcsc(inst["lcsc"])
+        out[inst["lcsc"]] = {
+            "library_uuid": "lib-" + inst["lcsc"],
+            "symbol_name": part.get("symbol", {}).get("name") or part["mpn"],
+            "symbol_uuid": "sym-" + inst["lcsc"],
+            "footprint_uuid": "fp-" + inst["lcsc"],
+            "device_uuid": part.get("device_uuid") or "dev-" + inst["lcsc"],
+            "align_x": 0.0, "align_y": 0.0,
+        }
+    return out
+
+
+def _design_map(board: dict) -> list[dict]:
+    entries = []
+    for net, members in board["nets"].items():
+        for member in members:
+            ref, _, pin = member.partition(".")
+            entry = {"ref": ref, "pin": pin, "net": net,
+                     "componentId": "c-" + ref,
+                     "wireId": f"w-{ref}-{pin}"}
+            if net == "+5V":
+                entry["flagId"] = f"f-{ref}-{pin}"
+            else:
+                entry["labelId"] = f"l-{ref}-{pin}"
+            entries.append(entry)
+    return entries
+
+
+@pytest.fixture()
+def boards(tmp_path):
+    res = create("5V USB 555 呼吸灯，板子 30x20mm，成本 10 元",
+                 tmp_path / "blink1", CFG, use_eda=False)
+    before = res.project.read_doc("board")
+    after = copy.deepcopy(before)
+    catalog = Catalog.load(CFG.parts_catalog)
+    _add_rgb(after, catalog)
+    _add_button(after, catalog)
+    return before, after
+
+
+def test_added_parts_are_placed_clear_of_existing(boards):
+    before, after = boards
+    catalog = Catalog.load(CFG.parts_catalog)
+    base = place(before, catalog)
+    added = _place_added_pcb(before, after, catalog)
+    assert set(added) == {"D2", "R10", "R11", "R12", "SW2", "R13"}
+
+    boxes = {r: _box(p, *package_size_mil(before["instances"][r]["package"]))
+             for r, p in base.items()}
+    outline = after["board"]["outline"]
+    from hwagent.eda.base import mm_to_mil
+    width = mm_to_mil(outline["width_mm"])
+    height = mm_to_mil(outline["height_mm"])
+    for ref, pos in added.items():
+        box = _box(pos, *package_size_mil(after["instances"][ref]["package"]))
+        assert not any(_overlap(box, other) for other in boxes.values()), ref
+        assert box[0] >= -width / 2 and box[2] <= width / 2
+        assert box[1] >= -height / 2 and box[3] <= height / 2
+        boxes[ref] = box
+
+
+def test_patch_targets_only_changed_pin_and_new_parts(boards, tmp_path):
+    before, after = boards
+    root = tmp_path / "proj"
+    root.mkdir()
+    (root / "design_map.json").write_text(
+        json.dumps(_design_map(before)), encoding="utf-8")
+    adapter = FakePatchAdapter()
+
+    out = patch_eda(adapter, root, FakeEda(), before, after,
+                    _runtime_parts(after), catalog=Catalog.load(CFG.parts_catalog))
+
+    assert out["used_editor_fallback"] is True
+    assert out["rats"] == []
+    kinds = {j["kind"]: j for j in adapter.jobs}
+    schematic = kinds["schematic"]
+    assert [(e["ref"], e["pin"]) for e in schematic["remove"]] == [("U1", "4")]
+    assert [(c["ref"], c["pin"], c["net"]) for c in schematic["changed"]] == [
+        ("U1", "4", "RESET")]
+    assert {p["ref"] for p in schematic["add"]} == {
+        "D2", "R10", "R11", "R12", "SW2", "R13"}
+    assert {p["ref"] for p in kinds["pcb"]["parts"]} == {
+        "D2", "R10", "R11", "R12", "SW2", "R13"}
+    # The changed pin must also move on the PCB, not only in the schematic.
+    assert kinds["pcb"]["changes"] == [
+        {"ref": "U1", "pin": "4", "net": "RESET"}]
+    assert kinds["autoroute"]["keepouts"] == []
+
+    new_map = json.loads((root / "design_map.json").read_text("utf-8"))
+    updated = {(e["ref"], e["pin"]): e["net"] for e in new_map}
+    assert updated[("U1", "4")] == "RESET"
+    assert updated[("SW2", "1")] == "RESET"
+    assert updated[("D2", "2")] == "+5V"
+
+
+def test_patch_fails_closed_without_design_map(boards, tmp_path):
+    before, after = boards
+    with pytest.raises(EdaError, match="design_map"):
+        patch_eda(FakePatchAdapter(), tmp_path, FakeEda(), before, after,
+                  _runtime_parts(after), catalog=Catalog.load(CFG.parts_catalog))
+
+
+def test_patch_propagates_schematic_errors(boards, tmp_path):
+    before, after = boards
+    (tmp_path / "design_map.json").write_text(
+        json.dumps(_design_map(before)), encoding="utf-8")
+
+    class Broken(FakePatchAdapter):
+        def invoke(self, session, js, timeout_ms=120_000):
+            if "sch_SourcePrimitiveComponent.add" in js:
+                return {"removed": 0, "added": 0, "errors": ["wire U1.4: BOOM"],
+                        "map": []}
+            return super().invoke(session, js, timeout_ms)
+
+    with pytest.raises(EdaError, match="BOOM"):
+        patch_eda(Broken(), tmp_path, FakeEda(), before, after,
+                  _runtime_parts(after), catalog=Catalog.load(CFG.parts_catalog))
+
+
+def test_patch_propagates_unfinished_autoroute(boards, tmp_path):
+    before, after = boards
+    (tmp_path / "design_map.json").write_text(
+        json.dumps(_design_map(before)), encoding="utf-8")
+
+    class Timeout(FakePatchAdapter):
+        def invoke(self, session, js, timeout_ms=120_000):
+            if "startAutoRouting" in js:
+                return {"state": "timeout", "rats": ["GND"], "errors": []}
+            return super().invoke(session, js, timeout_ms)
+
+    with pytest.raises(EdaError, match="未完成"):
+        patch_eda(Timeout(), tmp_path, FakeEda(), before, after,
+                  _runtime_parts(after), catalog=Catalog.load(CFG.parts_catalog))
+
+
+def test_revise_no_eprj3_stays_offline(tmp_path):
+    res = create("555 呼吸灯", tmp_path / "p1", CFG, use_eda=False)
+    out = revise(res.project, "LED换成RGB三色，并增加停止/启动按键", CFG)
+    assert out.verify.passed is True
+    eda = json.loads((tmp_path / "p1" / "eda.json").read_text("utf-8"))
+    assert eda["used_eda"] is False
+    assert eda["degraded"] == "no_eprj3"
+
+
+def test_revise_live_path_constructs_project_before_resolving(tmp_path):
+    """Guards the EdaProject construction on the real patch path."""
+    res = create("555 呼吸灯", tmp_path / "p1", CFG, use_eda=False)
+    folder = tmp_path / "p1" / "project.eprj3"
+    folder.mkdir()
+    (folder / "p1.eprj3").write_text("{}", encoding="utf-8")
+
+    class ResolveFails:
+        available = True
+
+        def open(self, path):
+            return "s1"
+
+        def close(self, session):
+            pass
+
+        def invoke(self, session, js, timeout_ms=120_000):
+            raise EdaError("模拟在线库失败")
+
+    out = revise(res.project, "LED换成RGB三色，并增加停止/启动按键", CFG,
+                 adapter=ResolveFails())
+    assert out.verify.passed is False
+    eda = json.loads((tmp_path / "p1" / "eda.json").read_text("utf-8"))
+    assert "模拟在线库失败" in eda["failure"]
+    # A wrong EdaProject arity would surface as a TypeError here.
+    assert "doc_counts" not in eda["failure"]
+
+
+def test_revise_eda_failure_is_visible(tmp_path):
+    res = create("555 呼吸灯", tmp_path / "p1", CFG, use_eda=False)
+    folder = tmp_path / "p1" / "project.eprj3"
+    folder.mkdir()
+    (folder / "p1.eprj3").write_text("{}", encoding="utf-8")
+
+    class OpenFails:
+        available = True
+
+        def open(self, path):
+            raise EdaError("模拟：打开工程失败")
+
+        def close(self, session):
+            pass
+
+    out = revise(res.project, "LED换成RGB三色，并增加停止/启动按键", CFG,
+                 adapter=OpenFails())
+    assert out.verify.passed is False
+    checks = {c.name: c.status for c in out.verify.checks}
+    assert checks.get("eda_revision") == "fail"
+    assert "EDA 增量改版失败" in out.verify.unverified
+    # The offline revision itself still landed for inspection.
+    board = res.project.read_doc("board")
+    assert {"D2", "SW2", "R13"} <= set(board["instances"])
+    verify = json.loads((tmp_path / "p1" / "verify.json").read_text("utf-8"))
+    assert verify["passed"] is False
+    eda = json.loads((tmp_path / "p1" / "eda.json").read_text("utf-8"))
+    assert "打开工程失败" in eda["failure"]

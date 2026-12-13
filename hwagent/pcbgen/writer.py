@@ -171,6 +171,12 @@ def _net_members(netlist: dict) -> dict:
     return netlist if isinstance(netlist, dict) else {}
 
 
+def _usb_refs(board_doc: dict) -> set[str]:
+    instances = board_doc.get("instances") or {}
+    return {ref for ref, inst in instances.items()
+            if "usb" in str((inst or {}).get("package") or "").lower()}
+
+
 def _usb_keepouts(board_doc: dict, pads: list[dict]) -> list[dict]:
     """NO_WIRES rectangles over USB-C bodies, in board mil coordinates.
 
@@ -179,9 +185,7 @@ def _usb_keepouts(board_doc: dict, pads: list[dict]) -> list[dict]:
     its pads and inset: 5 mil on x, 12 mil on y. The y inset keeps the top pad
     row (e.g. J1 y=97.4) outside the region while still covering the body.
     """
-    instances = board_doc.get("instances") or {}
-    usb_refs = {ref for ref, inst in instances.items()
-                if "usb" in str((inst or {}).get("package") or "").lower()}
+    usb_refs = _usb_refs(board_doc)
     if not usb_refs:
         return []
     points: dict[str, list[tuple[float, float]]] = {}
@@ -206,6 +210,67 @@ def _usb_keepouts(board_doc: dict, pads: list[dict]) -> list[dict]:
     return keepouts
 
 
+# Narrow gaps (e.g. USB-C shell-to-VBUS = 7.9 mil) are narrower than a track
+# plus clearance. The editor router models RECT pads but ignores POLYGON shell
+# pads, so it squeezes a 32 mil power trace through the GND shell gap. Block a
+# GND-to-signal gap with an exact keepout (inset 0). Pads stay reachable from
+# outside the row; the router just cannot cut through the shell pad.
+_GAP_MAX_MIL = 30.0
+
+
+def _usb_gap_keepouts(board_doc: dict, pads: list[dict]) -> list[dict]:
+    usb_refs = _usb_refs(board_doc)
+    if not usb_refs:
+        return []
+    by_ref: dict[str, list[dict]] = {}
+    for pad in pads or []:
+        ref = pad.get("ref")
+        if ref not in usb_refs:
+            continue
+        try:
+            x = float(pad["x"])
+            y = float(pad["y"])
+            w = float(pad["w"])
+            h = float(pad["h"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if w <= 0 or h <= 0:
+            continue
+        by_ref.setdefault(ref, []).append(
+            {"x": x, "y": y, "x0": x - w / 2, "x1": x + w / 2,
+             "y0": y - h / 2, "y1": y + h / 2,
+             "net": pad.get("net")})
+    keepouts: list[dict] = []
+    for ref in sorted(by_ref):
+        rows: list[list[dict]] = []
+        for pad in sorted(by_ref[ref], key=lambda p: (p["y"], p["x"])):
+            for row in rows:
+                # Same row when the vertical intervals overlap.
+                if (min(pad["y1"], row[0]["y1"])
+                        > max(pad["y0"], row[0]["y0"])):
+                    row.append(pad)
+                    break
+            else:
+                rows.append([pad])
+        for row in rows:
+            row.sort(key=lambda p: p["x"])
+            for prev, cur in zip(row, row[1:]):
+                left, right = prev["x1"], cur["x0"]
+                gap = right - left
+                # The editor router ignores POLYGON shell pads and will cut a
+                # 32 mil trace through the shell/GND-to-signal gap. RECT pads
+                # are handled correctly, so only wall off a gap that has a
+                # GND side and a different-net side; walling every fine-pitch
+                # gap also strands CC1/CC2.
+                gnd_side = (prev.get("net") == "GND") != (cur.get("net") == "GND")
+                if gnd_side and 0 < gap < _GAP_MAX_MIL:
+                    keepouts.append({
+                        "ref": ref, "x0": left, "x1": right,
+                        "y0": min(prev["y0"], cur["y0"]),
+                        "y1": max(prev["y1"], cur["y1"]), "inset": 0})
+    return keepouts
+
+
 def route_and_emit(adapter, eda, board_doc: dict, pads: list[dict],
                    netlist: dict, allow_editor_fallback: bool = True) -> dict:
     pinfos = [PadInfo(p["ref"], p["pin"], p["x"], p["y"], p["w"], p["h"],
@@ -216,7 +281,8 @@ def route_and_emit(adapter, eda, board_doc: dict, pads: list[dict],
     rats: list[str] = []
     used_fallback = False
     if result.unrouted and allow_editor_fallback:
-        keepouts = _usb_keepouts(board_doc, pads)
+        keepouts = _usb_keepouts(board_doc, pads) + _usb_gap_keepouts(
+            board_doc, pads)
         out = adapter.invoke(
             eda.session, emit_editor_autoroute_js(board_doc, keepouts),
             timeout_ms=300_000)

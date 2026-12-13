@@ -17,7 +17,8 @@ from .parts.catalog import Catalog
 from .project import Project
 from .report.html import render_report
 from .safety import apply_files
-from .verify.loop import VerifyResult, selection_from_board, verify_project
+from .verify.loop import (CheckResult, VerifyResult, selection_from_board,
+                          verify_project)
 
 
 @dataclass
@@ -116,11 +117,24 @@ def _add_button(board: dict, catalog: Catalog) -> list[dict]:
     return [{"kind": "add_button", "refs": ["SW2", "R13"]}]
 
 
-def revise(project: Project, prompt: str, cfg: Config) -> ReviseResult:
+EXPORT_LABEL = "Gerber/BOM 导出 (嘉立创EDA)"
+
+
+def _clear_export_label(result: VerifyResult) -> None:
+    """A real export clears its unverified label; completeness stays honest."""
+    result.unverified = [u for u in result.unverified if u != EXPORT_LABEL]
+    result.complete = not result.unverified
+
+
+def revise(project: Project, prompt: str, cfg: Config, adapter=None,
+           use_eda: bool = True, export_artifacts: bool = True) -> ReviseResult:
     flags = parse_delta(prompt)
     board = copy.deepcopy(project.read_doc("board"))
     _require_555_board(board)
     catalog = Catalog.load(cfg.parts_catalog)
+    # Capture the pre-change board before any offline mutation so the EDA
+    # patch knows exactly which pins changed and which parts are new.
+    old_board = copy.deepcopy(board)
 
     changes: list[dict] = []
     if "rgb" in flags:
@@ -161,10 +175,99 @@ def revise(project: Project, prompt: str, cfg: Config) -> ReviseResult:
     }, "revise", validator=_validate)
 
     result = verify_project(project, [cfg.rules_dir], catalog, selection=selection)
+
+    eda_summary = {"used_eda": False, "uuid": None,
+                   "used_editor_fallback": None, "rats": [],
+                   "export_files": [], "failure": None, "export_error": None,
+                   "degraded": None}
+    used_eda = False
+    eda_error = None
+    export_error = None
+    export_files: list[str] = []
+    used_fallback = None
+    rats: list[str] = []
+
+    if not use_eda:
+        eda_summary["degraded"] = "offline"
+    elif not (project.root / "project.eprj3").exists():
+        eda_summary["degraded"] = "no_eprj3"
+    else:
+        from .eda.lceda import LcedaAdapter
+        if adapter is None:
+            adapter = LcedaAdapter()
+        if not getattr(adapter, "available", False):
+            eda_summary["degraded"] = "adapter_unavailable"
+        else:
+            folder = project.root / "project.eprj3"
+            eda_file = next(folder.glob("*.eprj3"), None)
+            if eda_file is None:
+                eda_summary["degraded"] = "no_eprj3"
+            else:
+                session = None
+                try:
+                    from .eda.parts import resolve_parts
+                    from .eda.project import EdaProject
+                    from .eda.revise import patch_eda
+
+                    session = adapter.open(eda_file)
+                    used_eda = True
+                    eda = EdaProject(folder, eda_file, "", session, {}, {}, {})
+                    runtime = resolve_parts(
+                        adapter, session,
+                        [i["lcsc"] for i in board["instances"].values()])
+                    patch = patch_eda(adapter, project.root, eda, old_board,
+                                      board, runtime, catalog=catalog)
+                    used_fallback = bool(patch.get("used_editor_fallback"))
+                    rats = patch.get("rats") or []
+                    # Re-run the offline + editor checks against the patched
+                    # project: the editor verdicts are the source of truth.
+                    result = verify_project(project, [cfg.rules_dir], catalog,
+                                            selection=selection,
+                                            adapter=adapter, eda_project=eda)
+                    result.repairs.append({
+                        "kind": "eda_revision",
+                        "used_editor_fallback": used_fallback,
+                        "rats": rats})
+                    if export_artifacts:
+                        try:
+                            from .eda.export import export_all
+                            exported = export_all(adapter, eda, project.root)
+                            export_files = [
+                                s.get("name")
+                                for s in (exported.get("saved") or [])
+                                if isinstance(s, dict) and s.get("name")]
+                            _clear_export_label(result)
+                        except Exception as e:  # noqa: BLE001 - visible failure
+                            export_error = str(e)
+                            result.passed = False
+                            result.checks.append(
+                                CheckResult("eda_export", "fail", [export_error]))
+                except Exception as e:  # noqa: BLE001 - never fake a pass
+                    eda_error = str(e)
+                    result.passed = False
+                    result.complete = False
+                    result.checks.append(
+                        CheckResult("eda_revision", "fail", [eda_error]))
+                    if "EDA 增量改版失败" not in result.unverified:
+                        result.unverified.append("EDA 增量改版失败")
+                finally:
+                    if session is not None:
+                        adapter.close(session)
+
+    eda_summary.update({
+        "used_eda": used_eda,
+        "used_editor_fallback": used_fallback,
+        "rats": rats,
+        "export_files": export_files,
+        "failure": eda_error,
+        "export_error": export_error,
+    })
     project.write_json("verify.json", result.to_dict())
+    project.write_json("eda.json", eda_summary)
+    final_selection = result.final_selection or selection
     report = render_report(
         title=f"{project.name} · 修订后",
-        verify=result.to_dict(), board=board, ledger=ledger,
-        bom=selection.bom(), assumptions=board.get("assumptions", []))
+        verify=result.to_dict(), board=project.read_doc("board"), ledger=ledger,
+        bom=final_selection.bom(), assumptions=board.get("assumptions", []))
     atomic_write_text(project.path("report"), report)
     return ReviseResult(project=project, verify=result, changes=changes)

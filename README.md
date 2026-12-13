@@ -15,47 +15,89 @@
 | `examples/555-breathing-led/` | **案例 1 实作**：Ø45mm 555 呼吸灯钥匙扣板（锂电+Type-C 充电），含 `.eprj3` 工程、Gerber、BOM、坐标、STEP、截图 |
 | `hardware-knowledge/` | 可信设计知识库（证据分级；电源/FPGA/ARM） |
 
-## 离线确定性核心（Slice 2A）
+## 快速开始（真实 EDA 工程）
 
 ```bash
 pip install -e .
-hwagent new "设计一个5V USB供电的555 LED呼吸灯，成本不超过10元，板子不大于30x20mm" -o projects/blink1 --no-llm
-hwagent revise projects/blink1 "LED换成RGB三色，并增加停止/启动按键"
+
+# 默认驱动嘉立创EDA：创建 .eprj3、写原理图/PCB、跑 ERC/DRC、导出制造文件
+hwagent new "设计一个5V USB供电的555 LED呼吸灯，成本不超过10元，板子不大于30x20mm" \
+  -o projects/blink1 --no-llm
+
+# 只跑离线确定性核心（不启动编辑器）
+hwagent new "555 呼吸灯" -o projects/blink1 --no-llm --offline
+
+# 复验 / 导出 / 增量改版 / 其它
 hwagent verify projects/blink1
+hwagent export projects/blink1 --all
+hwagent revise projects/blink1 "LED换成RGB三色，并增加停止/启动按键"
 hwagent parts --lcsc C2977777
 hwagent status projects/blink1
 hwagent restore projects/blink1 --to projects/blink1/checkpoints/<快照目录>
 ```
 
+`new` 默认使用编辑器；`--offline` 强制离线确定性核心，`--no-export` 跳过制造文件导出。
+当 `lceda-pro` 不可用时，`new` 如实降级为离线核心并把 EDA 相关项标为未执行，不会伪报通过。
+
+## 产出与路径
+
+| 路径 | 内容 |
+|---|---|
+| `project.eprj3/*.eprj3` | 嘉立创EDA 工程（原理图 + PCB） |
+| `sch/`、`pcb/` | 编辑器工程内的原理图/PCB 源文件 |
+| `design_map.json` | 原理图图元映射（ref/pin/componentId/wireId/labelId/flagId），供增量改版精确删改 |
+| `gerber/gerber.zip` | Gerber 制造文件 |
+| `gerber/board.step` | STEP 3D 模型 |
+| `bom/bom.xlsx` | BOM |
+| `bom/pick-and-place.xlsx` | 贴片坐标 |
+| `screenshots/pcb-2d.png` | PCB 2D 预览图 |
+| `requirements.yaml` / `board.yaml` / `constraints.yaml` / `netlist.json` | 需求、板级模型、约束台账、网表 |
+| `parts_cache.json` | 器件在线解析缓存（价格来源逐项标注） |
+| `verify.json` / `eda.json` / `report.html` | 复验结果、EDA 构建摘要、HTML 评审包 |
+
 快照由 `new`（`initial`）、`revise`（`revise`）和 verify 修复（`verify-repair-*`）创建。
 
-产出：`requirements.yaml` / `board.yaml` / `constraints.yaml` / `netlist.json` /
-`parts_cache.json` / `verify.json` / `report.html`。
+## 案例②：增量改版
 
-**本切片边界（如实声明）**：
+`revise` 在既有工程上做受控增量：RGB 三色 LED（D2/R10-R12）与停止/启动按键（SW2/R13），
+并把 `U1.4` 由 `+5V` 改为 `RESET`。锁定约束（板框、层数等）不可通过修订修改。
 
-- 已实现：需求解析（确定性降级 + 可选 LLM 提案）、器件目录与选型、板级语义模型、
-  网表与一致性检查、约束台账与锁定、checkpoint/原子写入/回滚、接口规则复验、HTML 评审包、
-  案例②增量改版。
-- **未实现**：`.eprj3` 工程写入、GUI 原理图/PCB 生成、编辑器 ERC/DRC/DFM、Gerber/BOM 导出。
-  这些由 Slice 2B 完成；报告中的对应项显示为“未执行”，不视为通过。
-- 价格字段为估算值，报告逐项标注 `price_source`；下单前必须在线复核。
+- 离线确定性核心先更新 `board.yaml` / `constraints.yaml` / 网表；
+- 若 `project.eprj3` 存在且编辑器可用，则按 `design_map.json` **只删除变更引脚的线/标签/符号**，
+  再补充新器件与新引脚；新增 PCB 器件放在既有布局的空闲区，不会移动原器件；
+- 增量网络交给编辑器自动布线（USB-C 禁布区会重建），并在 `eda.json` / `verify.json` 的
+  `used_editor_fallback` 中如实记录；
+- 补丁任意一步失败都会标记 `eda_revision` 失败，不会伪报成功。
 
 ## 案例 1：555 呼吸灯板
 
-本节 DRC 结果指已归档的 EDA 工程 `examples/555-breathing-led/`，而非 Slice 2A 离线核心（后者将编辑器检查报告为未验证）：几何/间距/板边 0 error，另余 1 条 headless `importChanges` 空操作导致的已知 `Netlist Error`，并非完整 DRC 0-error 通过。
+本节 DRC 结果指已归档的 EDA 工程 `examples/555-breathing-led/`：几何/间距/板边 0 error，
+另余 1 条 headless `importChanges` 空操作导致的已知 `Netlist Error`，并非完整 DRC 0-error 通过。
 
 - 输入（一句需求）：「做一块锂电池供电的 555 呼吸灯板，要能 Type-C 充电」
 - 产出：26 器件 / 18 网络原理图（ERC 0 error），Ø45mm 圆形 2 层 PCB（0 飞线、几何/间距 DRC 0 error、
   1 条已知 Netlist Error 由 PCB pad-net 比对独立核验），Gerber + BOM（19 个 C 号全部在线核验）+ 坐标 + STEP 已归档
 - 详见 [examples/555-breathing-led/README.md](examples/555-breathing-led/README.md)
 
+## 已知限制（如实声明）
+
+- **1 条 headless Netlist Error**：`importChanges` 在 headless 会话为空操作，DRC 会报一条
+  `Netlist Error`。它单独标记为未验证 `eda_netlist_error`；连接性由 PCB pad-net 比对
+  (`eda_netlist_compare`) 独立核验，几何/间距错误仍会让 `eda_drc` 失败。
+- **DFM 仅私有构建可用**：headless CLI 无法取得可靠的 DFM 结论，保持 `unverified`，绝不伪报通过。
+- **3D 截图不可用**：3D 预览为 WebGL 渲染，headless 下不可用；STEP 可正常导出，PCB 2D PNG 可用。
+- **编辑器自动布线回退**：当确定性 A* 路由器留下未布通飞线时，使用编辑器自动布线；`eda.json`
+  记录 `used_editor_fallback` 与实际飞线（`ratlines`/`rats`），不隐藏。
+- **价格为估算**：`price_source` 逐项标注；连接在线库刷新成功前，下单前必须复核。
+- `revise` 目前只支持 555 呼吸灯项目的 RGB + 按键增量；其它改版请求会明确拒绝。
+
 ## 环境要求
 
 - 在仓库根目录执行 `pip install -e .`，以便从仓库根目录找到 `hardware-knowledge/`
 - 嘉立创EDA专业版桌面客户端 **≥4.1.70**（CLI 仅在桌面版提供）
 - 命令行调用前注意：VSCode 等环境会把 `ELECTRON_RUN_AS_NODE=1` 传给子进程，
-  需用 `env -u ELECTRON_RUN_AS_NODE lceda-pro ...` 运行
+  需用 `env -u ELECTRON_RUN_AS_NODE lceda-pro ...` 运行（适配器内部已自动剥离）
+- 测试：无编辑器时 E2E 自动跳过；设置 `HWAGENT_EDA=0` 可显式禁用编辑器测试
 
 ## 已知 CLI 限制（实测 v4.1.126 headless）
 

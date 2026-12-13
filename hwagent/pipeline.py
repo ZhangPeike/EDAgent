@@ -203,6 +203,11 @@ def create(prompt: str, out_dir: str | Path, cfg: Config,
             exported = export_all(adapter, eda, project.root)
             export_files = [s.get("name") for s in (exported.get("saved") or [])
                             if isinstance(s, dict) and s.get("name")]
+            # A real export clears its stale unverified label. Completeness
+            # stays honest (DFM / known netlist error may keep it false).
+            result.unverified = [u for u in result.unverified
+                                 if u != "Gerber/BOM 导出 (嘉立创EDA)"]
+            result.complete = not result.unverified
         except Exception as e:  # noqa: BLE001 - visible export failure
             export_error = str(e)
             result.passed = False

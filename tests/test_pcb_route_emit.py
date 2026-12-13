@@ -136,6 +136,46 @@ def test_usb_keepouts_computed_from_returned_pads():
     assert _usb_keepouts({"instances": {"U1": {"package": "SOIC-8"}}}, pads) == []
 
 
+def test_usb_gap_keepouts_block_narrow_inter_pad_gaps():
+    """A 7.9 mil shell/VBUS gap is narrower than any track + clearance."""
+    from hwagent.pcbgen.writer import _usb_gap_keepouts
+
+    board = {"instances": {"J1": {"package": "USB-C-SMD"}}}
+    # Real USB-C shell pad (A1B12) right edge -671.57 and VBUS (A4B9) left
+    # edge -663.70: a 7.87 mil GND-to-signal gap on the y=97.4 row. The next
+    # pads (CC1, USB_DP) are non-GND: RECT pads are modeled correctly, so
+    # their narrow gaps must stay routable (otherwise CC1/CC2 strand).
+    pads = [
+        {"ref": "J1", "x": -683.4, "y": 97.4, "w": 23.62, "h": 51.18,
+         "net": "GND"},
+        {"ref": "J1", "x": -651.9, "y": 97.4, "w": 23.62, "h": 51.18,
+         "net": "+5V"},
+        {"ref": "J1", "x": -606.6, "y": 97.4, "w": 23.62, "h": 51.18,
+         "net": "CC1"},
+        {"ref": "J1", "x": -567.2, "y": 97.4, "w": 23.62, "h": 51.18,
+         "net": "USB_DP"},
+    ]
+    out = _usb_gap_keepouts(board, pads)
+    assert len(out) == 1
+    gap = out[0]
+    assert gap["ref"] == "J1"
+    assert gap["inset"] == 0
+    assert gap["x0"] == pytest.approx(-671.59, abs=1e-6)
+    assert gap["x1"] == pytest.approx(-663.71, abs=1e-6)
+    assert gap["y0"] == pytest.approx(71.81, abs=1e-6)
+    assert gap["y1"] == pytest.approx(122.99, abs=1e-6)
+
+
+def test_autoroute_keepout_template_honors_exact_inset():
+    """Body keepouts default to the 13 mil inset; gap keepouts pass inset 0."""
+    board = _board()
+    js = emit_editor_autoroute_js(
+        board, [{"ref": "J1", "x0": -525.8, "x1": -195.3,
+                 "y0": -85.4, "y1": 85.4}])
+    assert "k.inset === undefined" in js
+    assert "? 13 : Number(k.inset)" in js
+
+
 def test_no_gnd_via_in_pad_remains():
     """GND connectivity comes from pours, never from via-in-pad primitives."""
     import hwagent.pcbgen.emit as emit

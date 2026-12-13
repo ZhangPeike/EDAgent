@@ -106,6 +106,31 @@ def test_netlist_error_alone_is_known_and_drc_passes():
     assert checks["eda_netlist_error"].status() == "unverified"
 
 
+def test_erc_warning_only_passes_and_is_recorded():
+    """Strict ERC counts warnings as fail; verbose type filtering must not.
+
+    ``ATTRMATCHCODE`` on the CH340N symbol is a ``warn`` entry, so the ERC
+    gate passes while the warning stays visible in the check details.
+    """
+    board = {"instances": {"U1": {}}, "nets": {"GND": ["U1.1"]}}
+    raw = _raw_for(board, erc_ok=False, erc_errors=0, erc_warnings=1,
+                   erc_rules=["ATTRMATCHCODE"], erc_count=1)
+    checks = {c.name: c for c in run_eda_checks(Fake(raw), Eda(), board)}
+    assert checks["eda_erc"].status() == "pass"
+    detail = checks["eda_erc"].details[0]
+    assert detail["warnings"] == 1
+    assert detail["errors"] == 0
+    assert "ATTRMATCHCODE" in detail["rules"]
+
+
+def test_erc_error_count_overrides_stale_boolean():
+    """A verbose error must fail even if a stale ``erc_ok`` says otherwise."""
+    board = {"instances": {"U1": {}}, "nets": {"GND": ["U1.1"]}}
+    raw = _raw_for(board, erc_ok=True, erc_errors=1, erc_warnings=0)
+    checks = {c.name: c for c in run_eda_checks(Fake(raw), Eda(), board)}
+    assert checks["eda_erc"].status() == "fail"
+
+
 def test_clearance_error_fails_drc():
     board = {"instances": {"U1": {}}, "nets": {"GND": ["U1.1"]}}
     raw = _raw_for(

@@ -140,10 +140,22 @@ if (tabId) await eda.dmt_EditorControl.waitForDocumentReady(tabId, 60000).catch(
 const consistent = await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 60000 })
   .catch(() => null);
 res.consistent = consistent ? !!consistent.ok : null;
-const details = await eda.sch_Drc.check(true, false, true);
-res.erc_rules = Array.isArray(details) ? [...new Set(details.map(v => v.rule))] : [];
-res.erc_detail = Array.isArray(details) ? details.length : 0;
-res.erc = await eda.sch_Drc.check(true, false, false);
+const ercDetails = await eda.sch_Drc.check(true, false, true);
+res.erc_rules = Array.isArray(ercDetails)
+  ? [...new Set(ercDetails.map(v => v && v.rule).filter(Boolean))] : [];
+res.erc_detail = Array.isArray(ercDetails) ? ercDetails.length : 0;
+// Strict boolean mode counts warnings as failures (editor docs). Gate only on
+// fatal/error entries; a warning is recorded but must not block the build.
+// Unknown/string codes fail closed.
+const ercFatal = v => !v || typeof v === 'string' || v.type !== 'warn';
+if (Array.isArray(ercDetails)) {
+  res.erc_errors = ercDetails.filter(ercFatal).length;
+  res.erc_warnings = ercDetails.filter(
+    v => v && typeof v === 'object' && v.type === 'warn').length;
+  res.erc = res.erc_errors === 0;
+} else {
+  res.erc = false;
+}
 return res;
 """
 

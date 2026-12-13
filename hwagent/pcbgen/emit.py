@@ -332,7 +332,10 @@ if (staleKeepouts.length) {
 }
 let keepoutIndex = 0;
 for (const k of (JOB.keepouts || [])) {
-  const m = 13;  // keep the 32 mil class copper and its clearance off the edge
+  // Body keepouts inset to keep the 32 mil class copper and its clearance off
+  // the edge; exact inter-pad gap keepouts pass ``inset: 0`` (the gap is
+  // narrower than any track, so shrinking it would erase the protection).
+  const m = (k.inset === undefined || k.inset === null) ? 13 : Number(k.inset);
   const x0 = k.x0 + m, x1 = k.x1 - m;
   const y0 = k.y0, y1 = k.y1;
   const w = x1 - x0, h = y1 - y0;

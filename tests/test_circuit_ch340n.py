@@ -19,6 +19,25 @@ def test_ch340n_uart_cross_nets():
     assert "U1.7" in d.nets["UART_RX"] and "J2.4" in d.nets["UART_RX"]
 
 
+def test_ch340n_power_indicator_only_omits_tx_rx_leds():
+    from hwagent.circuits import build
+
+    spec = plan("CH340N 转串口")
+    spec["design"]["params"]["indicators"] = ["power"]
+    d = build("ch340n_usb_uart_v1", spec)
+    refs = {p.ref for p in d.parts}
+    assert refs == {"U1", "J1", "J2", "C1", "C2", "R1", "R2", "R3", "D1"}
+    assert len(refs) == 9
+    assert "D2" not in d.instances and "D3" not in d.instances
+    assert "TX_A" not in d.nets and "RX_A" not in d.nets
+    assert "PWR_A" in d.nets
+    # Base UART wiring stays even without TX/RX indicators.
+    assert d.nets["UART_TX"] == ["U1.6", "J2.3"]
+    assert d.nets["UART_RX"] == ["U1.7", "J2.4"]
+    drove = {p["led"] for p in d.peripherals if p.get("kind") == "led_drive"}
+    assert drove == {"D1"}
+
+
 def test_uart_cross_rule_actually_runs():
     from hwagent.board import board_from_dict
     from hwagent.knowledge.checks import op_uart_cross

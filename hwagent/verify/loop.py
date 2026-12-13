@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 import yaml
 
 from ..circuits.base import PartReq
+from ..errors import DesignError
 from ..knowledge.interface_check import check_path
 from ..knowledge import loader
 from ..ledger import locked_constraints, validate_ledger
@@ -54,9 +55,11 @@ def selection_from_board(board_doc: dict, catalog: Catalog) -> Selection:
     parts: dict[str, SelectedPart] = {}
     for ref, inst in board_doc.get("instances", {}).items():
         lcsc = inst.get("lcsc")
-        part = catalog.by_lcsc(lcsc) if lcsc else None
+        if not lcsc:
+            raise DesignError(f"器件 {ref} 缺少 LCSC 料号，无法重建选型")
+        part = catalog.by_lcsc(lcsc)
         if part is None:
-            continue
+            raise DesignError(f"器件 {ref} 的 LCSC {lcsc} 不在器件目录中")
         req = PartReq(ref=ref, key=part["key"], kind=inst.get("kind", part["kind"]),
                       value=inst.get("value"), role=inst.get("role"))
         others = [catalog.get(k) for k in part.get("alternatives", [])]
@@ -159,9 +162,25 @@ def _run_checks(project: Project, rules_paths, catalog: Catalog,
     try:
         check = check_path(board_from_dict(board), rules_paths)
         findings = check["findings"]
-        status = "pass" if check["summary"]["pass"] else "fail"
+        summary = check.get("summary") or {}
+        problems: list[str] = []
+        if (summary.get("rules_loaded", 0) == 0
+                or summary.get("executable", 0) == 0
+                or summary.get("evaluated", 0) == 0):
+            problems.append(
+                "没有可执行规则："
+                f"rules_loaded={summary.get('rules_loaded', 0)}, "
+                f"executable={summary.get('executable', 0)}, "
+                f"evaluated={summary.get('evaluated', 0)}")
+        op_errors = [s for s in (check.get("skipped") or [])
+                     if str(s.get("reason", "")).startswith("op error")]
+        if op_errors:
+            problems.append("规则执行失败: " + "; ".join(
+                f"{s.get('rule_id')} ({s.get('reason')})" for s in op_errors))
+        # Non-executable evidence skips are expected and do not fail.
+        status = "pass" if (summary.get("pass") and not problems) else "fail"
         checks.append(CheckResult("interface_check", status,
-                                  [f["rule_id"] for f in findings]))
+                                  [f["rule_id"] for f in findings] + problems))
     except Exception as e:  # noqa: BLE001
         checks.append(CheckResult("interface_check", "fail", [str(e)]))
 
@@ -169,6 +188,15 @@ def _run_checks(project: Project, rules_paths, catalog: Catalog,
     checks.append(CheckResult("netlist_consistency",
                               "pass" if not errors else "fail", errors))
     return checks, findings
+
+
+def _locked_equal(locked, actual) -> bool:
+    if isinstance(locked, (int, float)) or isinstance(actual, (int, float)):
+        try:
+            return float(locked) == float(actual)
+        except (TypeError, ValueError):
+            return locked == actual
+    return locked == actual
 
 
 def _locked_failures(ledger: dict, board: dict) -> list[str]:
@@ -181,11 +209,15 @@ def _locked_failures(ledger: dict, board: dict) -> list[str]:
         value = c.get("value") or {}
         cid = c.get("id")
         if ctype == "board_outline":
-            if (float(value.get("width_mm")) != float(outline.get("width_mm"))
-                    or float(value.get("height_mm")) != float(outline.get("height_mm"))):
-                failures.append(f"{cid}: board_outline 被修改: {outline}")
+            # Compare every key the lock states (width/height/shape); a missing
+            # key on the board is a violation, not a silent pass.
+            bad = [k for k in ("width_mm", "height_mm", "shape")
+                   if k in value
+                   and (k not in outline or not _locked_equal(value[k], outline[k]))]
+            if bad:
+                failures.append(f"{cid}: board_outline 被修改 ({','.join(bad)}): {outline}")
         elif ctype == "layer_count":
-            if int(value.get("layers")) != int(board_model.get("layers")):
+            if not _locked_equal(value.get("layers"), board_model.get("layers")):
                 failures.append(
                     f"{cid}: layer_count 被修改: {board_model.get('layers')}")
         elif ctype == "component_selection":
@@ -194,6 +226,8 @@ def _locked_failures(ledger: dict, board: dict) -> list[str]:
             if inst.get("lcsc") != value.get("lcsc"):
                 failures.append(
                     f"{cid}: component_selection 被修改: {ref} -> {inst.get('lcsc')}")
+        else:
+            failures.append(f"{cid}: 锁定约束类型无法校验: {ctype}")
     return failures
 
 

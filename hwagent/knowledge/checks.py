@@ -56,11 +56,39 @@ def finding(scope, expected=None, measured=None, explanation="", alternatives=No
 
 
 # --------------------------------------------------------------------- ops
+def _pins_on(board, net, ref):
+    return {m.split(".", 1)[1] for m in board.net_members(net)
+            if m.split(".", 1)[0] == ref and "." in m}
+
+
+def _cap_on_net_to_gnd(board, ref, net, min_nF):
+    """A cited cap must physically bridge ``net`` (or a rail) and GND."""
+    inst = board.inst(ref)
+    if inst.get("kind") != "cap":
+        return False
+    nF = _inst_cap_nF(inst)
+    if nF is None or nF < min_nF:
+        return False
+    gnd_pins = _pins_on(board, "GND", ref)
+    if not gnd_pins:
+        return False
+    if net:
+        rails = [net]
+    else:
+        rails = [r.get("name") for r in board.rails]
+    for rail in rails:
+        if rail and rail != "GND" and any(
+                rp != gp for rp in _pins_on(board, rail, ref) for gp in gnd_pins):
+            return True
+    return False
+
+
 def op_decoupling_present(board, params):
     min_nF = float(params.get("min_nF", 100))
     max_mm = params.get("max_mm")
     targets = params.get("targets")
     kinds = tuple(params.get("instance_kinds", ["ic", "mcu", "sensor"]))
+    credited: dict[str, str] = {}   # cap ref -> the one IC it decouples
     viol = []
     for ref, inst in board.instances.items():
         if inst.get("kind") not in kinds:
@@ -73,10 +101,20 @@ def op_decoupling_present(board, params):
             nF = _parse_cap_nF(c.get("value_nF", c.get("value")))
             if nF is None or nF < min_nF:
                 continue
+            src = c.get("source_ref")
+            if src:
+                # A cited instance must really sit on this rail and GND, and a
+                # single cap may not be credited to two ICs.
+                if src in credited:
+                    continue
+                if not _cap_on_net_to_gnd(board, src, c.get("net"), min_nF):
+                    continue
             if max_mm is not None:
                 d = c.get("distance_mm")
                 if d is None or float(d) > float(max_mm):
                     continue
+            if src:
+                credited[src] = ref
             ok = True
             break
         if not ok:

@@ -64,22 +64,30 @@ def _require_555_board(board: dict) -> None:
         f"检测到 {detail}，不支持增量修订。")
 
 
-def _add_rgb(board: dict) -> list[dict]:
+def _part_instance(catalog: Catalog, key: str, kind: str,
+                   value: str | None = None, **extra) -> dict:
+    part = catalog.get(key)
+    inst = {"kind": kind,
+            "value": value or part.get("value") or part["mpn"],
+            "lcsc": part["lcsc"], "mpn": part["mpn"],
+            "package": part["package"]}
+    if part.get("device_uuid"):
+        inst["device_uuid"] = part["device_uuid"]
+    inst.update(extra)
+    return inst
+
+
+def _add_rgb(board: dict, catalog: Catalog) -> list[dict]:
     if "D2" in board["instances"]:
         return []
     board["instances"].update({
-        "D2": {"kind": "led", "value": "RGB", "lcsc": "C5162234",
-               "mpn": "E6C0606RGYC3UDA", "package": "LED-SMD-4P",
-               "device_uuid": "8533e4f551bd4b20965778d2eac1e48c"},
-        "R10": {"kind": "resistor", "value": "150", "value_ohm": 150,
-                "lcsc": "C380887", "mpn": "SYLE0805JN150RP",
-                "package": "0805", "device_uuid": "07f6dfec014d41aa983f92b8aee1f2c9"},
-        "R11": {"kind": "resistor", "value": "150", "value_ohm": 150,
-                "lcsc": "C380887", "mpn": "SYLE0805JN150RP",
-                "package": "0805", "device_uuid": "07f6dfec014d41aa983f92b8aee1f2c9"},
-        "R12": {"kind": "resistor", "value": "150", "value_ohm": 150,
-                "lcsc": "C380887", "mpn": "SYLE0805JN150RP",
-                "package": "0805", "device_uuid": "07f6dfec014d41aa983f92b8aee1f2c9"},
+        "D2": _part_instance(catalog, "rgb_led_0606", "led", "RGB"),
+        "R10": _part_instance(catalog, "res_150r_0805", "resistor", "150",
+                              value_ohm=150),
+        "R11": _part_instance(catalog, "res_150r_0805", "resistor", "150",
+                              value_ohm=150),
+        "R12": _part_instance(catalog, "res_150r_0805", "resistor", "150",
+                              value_ohm=150),
     })
     board["nets"]["+5V"].append("D2.2")
     board["nets"]["LED_K"].extend(["R10.1", "R11.1", "R12.1"])
@@ -92,18 +100,14 @@ def _add_rgb(board: dict) -> list[dict]:
     return [{"kind": "add_rgb", "refs": ["D2", "R10", "R11", "R12"]}]
 
 
-def _add_button(board: dict) -> list[dict]:
+def _add_button(board: dict, catalog: Catalog) -> list[dict]:
     if "SW2" in board["instances"]:
         return []
     board["instances"].update({
-        "SW2": {"kind": "switch", "value": "TS-1187A-B-E-B",
-                "lcsc": "C2885180", "mpn": "TS-1187A-B-E-B",
-                "package": "SW-SMD-4P",
-                "device_uuid": "c18fad70bdbe459ba661765fe729dd03"},
-        "R13": {"kind": "resistor", "value": "10k", "value_ohm": 10000,
-                "lcsc": "C269742", "mpn": "RMC080510K1%N",
-                "package": "0805",
-                "device_uuid": "f1a2111e4a5342f28f84fd4c297ea099"},
+        "SW2": _part_instance(catalog, "sw_tact_ts1187", "switch",
+                              "TS-1187A-B-E-B"),
+        "R13": _part_instance(catalog, "res_10k_0805", "resistor", "10k",
+                              value_ohm=10000),
     })
     board["nets"]["+5V"].remove("U1.4")
     board["nets"]["RESET"] = ["U1.4", "R13.2", "SW2.1", "SW2.2"]
@@ -120,9 +124,9 @@ def revise(project: Project, prompt: str, cfg: Config) -> ReviseResult:
 
     changes: list[dict] = []
     if "rgb" in flags:
-        changes.extend(_add_rgb(board))
+        changes.extend(_add_rgb(board, catalog))
     if "button" in flags:
-        changes.extend(_add_button(board))
+        changes.extend(_add_button(board, catalog))
 
     ledger = project.read_doc("constraints")
     existing = {c["id"] for c in ledger["constraints"]}

@@ -115,6 +115,11 @@ def validate_consistency(board_doc: dict, catalog: Catalog) -> list[str]:
             errors.append(f"NC 引脚 {member} 仍连接到 {seen_pin[member]}")
 
     for ref, inst in instances.items():
+        lcsc = inst.get("lcsc")
+        if not lcsc:
+            errors.append(f"{ref}: 缺少 LCSC 料号")
+        elif catalog.by_lcsc(lcsc) is None:
+            errors.append(f"{ref}: LCSC {lcsc} 不在器件目录中")
         connected = any(m.split(".", 1)[0] == ref
                         for ms in nets.values() for m in ms)
         is_nc = any(m.split(".", 1)[0] == ref for m in nc)

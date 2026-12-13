@@ -65,6 +65,40 @@ def test_verify_detects_missing_decoupling_and_repairs(tmp_path):
                 if x.get("kind") == "decoupling"]) == 1
 
 
+def test_decoupling_repair_uses_cap_on_target_rail(tmp_path):
+    """The repaired cap must physically bridge +5V and GND, not e.g. CONT."""
+    p = _fresh_project(tmp_path)
+    board = p.read_doc("board")
+    board["peripherals"] = [x for x in board["peripherals"]
+                            if x.get("kind") != "decoupling"]
+    p.write_doc("board", board)
+    result = verify_project(p, [str(RULES)], CAT)
+    assert result.passed is True
+    deco = [x for x in p.read_doc("board")["peripherals"]
+            if x.get("kind") == "decoupling"]
+    assert len(deco) == 1
+    assert deco[0]["source_ref"] in ("C3", "C4")
+    assert deco[0]["source_ref"] != "C2"   # C2 sits on CONT, not +5V
+    assert deco[0]["net"] == "+5V"
+
+
+def test_decoupling_repair_refuses_offrail_only_caps(tmp_path):
+    """No cap on +5V+GND => no fabricated repair, verify must fail."""
+    p = _fresh_project(tmp_path)
+    board = p.read_doc("board")
+    for ref in ("C3", "C4"):
+        board["nets"]["+5V"] = [m for m in board["nets"]["+5V"]
+                                if not m.startswith(ref + ".")]
+    board["peripherals"] = [x for x in board["peripherals"]
+                            if x.get("kind") != "decoupling"]
+    p.write_doc("board", board)
+    result = verify_project(p, [str(RULES)], CAT)
+    assert result.passed is False
+    assert not any(r["kind"] == "add_decoupling" for r in result.repairs)
+    interf = [c for c in result.checks if c.name == "interface_check"]
+    assert interf and interf[0].status == "fail"
+
+
 def test_verify_reports_failure_when_unfixable(tmp_path):
     p = _fresh_project(tmp_path)
     board = p.read_doc("board")
@@ -204,3 +238,63 @@ def test_repair_cost_skips_alternative_without_value():
     sel = Selection({"U1": SelectedPart(PartReq("U1", "exp", "ic"),
                                         expensive, [unparseable])})
     assert repair_cost(sel, 1.5) is None
+
+
+def test_unknown_lcsc_fails_at_selection_stage(tmp_path):
+    p = _fresh_project(tmp_path)
+    board = p.read_doc("board")
+    board["instances"]["R4"]["lcsc"] = "C9999999"
+    p.write_doc("board", board)
+    result = verify_project(p, [str(RULES)], CAT)
+    assert result.passed is False
+    assert result.rounds == 1
+    schema = [c for c in result.checks if c.name == "schema"]
+    assert schema and schema[0].status == "fail"
+    assert any("C9999999" in d and "LCSC" in d for d in schema[0].details)
+
+
+def test_no_rules_fails_interface_check(tmp_path):
+    p = _fresh_project(tmp_path)
+    result = verify_project(p, ["/nonexistent/rules"], CAT)
+    assert result.passed is False
+    interf = [c for c in result.checks if c.name == "interface_check"]
+    assert interf and interf[0].status == "fail"
+    assert any("没有可执行规则" in d for d in interf[0].details)
+
+
+def test_bad_peripheral_op_error_fails_instead_of_passing(tmp_path):
+    p = _fresh_project(tmp_path)
+    board = p.read_doc("board")
+    board["peripherals"] = ["bad"]   # schema-valid array of non-mapping entries
+    p.write_doc("board", board)
+    result = verify_project(p, [str(RULES)], CAT)
+    assert result.passed is False
+    interf = [c for c in result.checks if c.name == "interface_check"]
+    assert interf and interf[0].status == "fail"
+    assert any("规则执行失败" in d for d in interf[0].details)
+
+
+def test_verify_enforces_locked_outline_shape(tmp_path):
+    p = _fresh_project(tmp_path)
+    board = p.read_doc("board")
+    board["board"]["outline"]["shape"] = "round"   # ledger locks "rect"
+    p.write_doc("board", board)
+    result = verify_project(p, [str(RULES)], CAT)
+    assert result.passed is False
+    failed = [c for c in result.checks
+              if c.name == "locked_constraints" and c.status == "fail"]
+    assert failed and "shape" in failed[0].details[0]
+
+
+def test_unknown_locked_type_fails_closed(tmp_path):
+    p = _fresh_project(tmp_path)
+    ledger = p.read_doc("constraints")
+    ledger["constraints"].append({
+        "id": "CONST-UNKNOWN-001", "type": "thermal_envelope",
+        "value": {"max_c": 40}, "locked": True, "source": "user"})
+    p.write_doc("constraints", ledger)
+    result = verify_project(p, [str(RULES)], CAT)
+    assert result.passed is False
+    failed = [c for c in result.checks
+              if c.name == "locked_constraints" and c.status == "fail"]
+    assert failed and any("无法校验" in d for d in failed[0].details)

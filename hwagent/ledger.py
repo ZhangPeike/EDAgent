@@ -32,25 +32,46 @@ def _is_conflict(locked_value, requested_value) -> bool:
     return locked_value != requested_value
 
 
+_DEFAULT_MARKERS = {
+    "board_outline": ("未给出板框尺寸",),
+    "layer_count": ("未指定 PCB 层数", "默认 2 层"),
+    "cost_limit": ("未给出成本上限",),
+}
+
+
+def _provenance(spec_doc: dict, ctype: str) -> tuple[str, str]:
+    """Where a locked/default value came from: user, planner default, or LLM."""
+    for a in spec_doc.get("assumptions") or []:
+        text = a.get("text") if isinstance(a, dict) else str(a)
+        if text and any(m in text for m in _DEFAULT_MARKERS.get(ctype, ())):
+            return "derived", f"默认假设：{text}"
+    if (spec_doc.get("provenance") or {}).get("planner") == "llm":
+        return "derived", "LLM 提案（已校验）"
+    return "user", "用户构想指定"
+
+
 def build_ledger(spec_doc: dict, board_doc: dict) -> dict:
     spec = spec_doc.get("spec") or {}
     dims = spec.get("dimensions") or {}
     w, h = (dims.get("max_mm") or [50, 40])[:2]
     layers = int(dims.get("layers", 2))
     cost = (spec.get("cost") or {}).get("cny_max")
+    outline_source, outline_origin = _provenance(spec_doc, "board_outline")
+    layer_source, layer_origin = _provenance(spec_doc, "layer_count")
     constraints = [
         {"id": "CONST-BOARD-001", "type": "board_outline",
          "value": {"width_mm": w, "height_mm": h, "shape": "rect"},
-         "locked": True, "source": "user", "origin": "用户构想指定"},
+         "locked": True, "source": outline_source, "origin": outline_origin},
         {"id": "CONST-LAYER-001", "type": "layer_count",
-         "value": {"layers": layers}, "locked": True, "source": "user",
-         "origin": "用户构想指定"},
+         "value": {"layers": layers}, "locked": True, "source": layer_source,
+         "origin": layer_origin},
     ]
     if cost is not None:
+        cost_source, cost_origin = _provenance(spec_doc, "cost_limit")
         constraints.append({
             "id": "CONST-COST-001", "type": "cost_limit",
-            "value": {"cny": float(cost)}, "locked": False, "source": "user",
-            "origin": "用户构想指定"})
+            "value": {"cny": float(cost)}, "locked": False,
+            "source": cost_source, "origin": cost_origin})
     for ref, inst in sorted((board_doc.get("instances") or {}).items()):
         if inst.get("lcsc"):
             constraints.append({

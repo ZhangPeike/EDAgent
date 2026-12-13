@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "hwagent"
 version = "0.1.0"
-description = "HardwareAgent first slice: trusted knowledge base + deterministic rule engine (interface-check) + RAG text layer"
+description = "HardwareAgent Slice 2A: deterministic planning core + trusted knowledge base + rules engine + RAG text layer"
 requires-python = ">=3.10"
 dependencies = [
     "pyyaml>=6",

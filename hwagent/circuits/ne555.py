@@ -51,6 +51,11 @@ def _fmt_cap(f: float) -> str:
 
 def build_ne555(spec_doc: dict) -> CircuitDesign:
     params = (spec_doc.get("design") or {}).get("params") or {}
+    led_color = str(params.get("led_color") or "").strip().lower()
+    if led_color not in ("", "red", "红色"):
+        raise UnsupportedRequest(
+            f"当前只有红色 LED 的已验证料号，暂不支持 {led_color} 色。"
+            "请改用红色 LED，或等待后续切片补充其他颜色的验证料号。")
     period = float(params.get("period_s", 2.0))
     ra, rb, ct = choose_timer(period)
     c_cont = 100e-9

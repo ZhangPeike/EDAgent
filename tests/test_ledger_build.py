@@ -57,3 +57,37 @@ def test_shape_only_change_conflicts():
     conflicts = check_locked(doc, [{
         "type": "board_outline", "value": {"shape": "round"}}])
     assert len(conflicts) == 1
+
+
+def _constraint(doc, ctype):
+    return [c for c in doc["constraints"] if c["type"] == ctype][0]
+
+
+def test_default_dimensions_marked_derived():
+    from hwagent.planner.rules_fallback import plan
+
+    doc = build_ledger(plan("555 呼吸灯"), _board())
+    outline = _constraint(doc, "board_outline")
+    assert outline["source"] == "derived"
+    assert outline["origin"].startswith("默认假设：")
+    assert "板框" in outline["origin"]
+    assert _constraint(doc, "cost_limit")["source"] == "derived"
+
+
+def test_explicit_dimensions_marked_user():
+    from hwagent.planner.rules_fallback import plan
+
+    doc = build_ledger(plan("555 呼吸灯，板子 30x20mm，成本 10 元"), _board())
+    assert _constraint(doc, "board_outline")["source"] == "user"
+    assert _constraint(doc, "board_outline")["origin"] == "用户构想指定"
+
+
+def test_llm_provenance_marked_derived():
+    spec = {"spec": {"dimensions": {"max_mm": [30, 20], "layers": 2},
+                     "cost": {"cny_max": 10}},
+            "assumptions": [], "provenance": {"planner": "llm"}}
+    doc = build_ledger(spec, _board())
+    outline = _constraint(doc, "board_outline")
+    assert outline["source"] == "derived"
+    assert outline["origin"] == "LLM 提案（已校验）"
+    assert _constraint(doc, "layer_count")["origin"] == "LLM 提案（已校验）"

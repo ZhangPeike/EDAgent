@@ -69,3 +69,14 @@ def test_short_period_uses_100nf_part():
     parts = {p.ref: p for p in d.parts}
     assert parts["C1"].key == "cap_100nf_0805"
     assert parts["C1"].value == "100nF"
+
+
+def test_non_red_led_color_rejected():
+    import pytest
+    from hwagent.errors import UnsupportedRequest
+
+    doc = plan("555 呼吸灯")
+    doc["design"]["params"]["led_color"] = "green"
+    with pytest.raises(UnsupportedRequest) as exc:
+        build("ne555_blinker_v1", doc)
+    assert "红色" in str(exc.value)

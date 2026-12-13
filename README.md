@@ -52,6 +52,7 @@ hwagent restore projects/blink1 --to projects/blink1/checkpoints/<快照目录>
 
 ## 环境要求
 
+- 在仓库根目录执行 `pip install -e .`，以便从仓库根目录找到 `hardware-knowledge/`
 - 嘉立创EDA专业版桌面客户端 **≥4.1.70**（CLI 仅在桌面版提供）
 - 命令行调用前注意：VSCode 等环境会把 `ELECTRON_RUN_AS_NODE=1` 传给子进程，
   需用 `env -u ELECTRON_RUN_AS_NODE lceda-pro ...` 运行

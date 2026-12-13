@@ -3,8 +3,48 @@ from __future__ import annotations
 
 import copy
 
+from ..knowledge.checks import _parse_cap_nF
 from ..parts.selector import Selection, SelectedPart
-from ..circuits.base import PartReq
+
+
+def _cap_nF(inst: dict):
+    if "value_nF" in inst:
+        return _parse_cap_nF(inst.get("value_nF"))
+    return _parse_cap_nF(inst.get("value"))
+
+
+def _pins_on(board_doc: dict, net: str, ref: str) -> set[str]:
+    pins = set()
+    for member in (board_doc.get("nets") or {}).get(net, []) or []:
+        member_ref, _, pin = member.partition(".")
+        if member_ref == ref and pin:
+            pins.add(pin)
+    return pins
+
+
+def _cap_on_rail(board_doc: dict, ref: str, rail: str, gnd: str) -> bool:
+    """True when ``ref`` has one pin on ``rail`` and another on ``gnd``."""
+    rail_pins = _pins_on(board_doc, rail, ref)
+    gnd_pins = _pins_on(board_doc, gnd, ref)
+    return any(r != g for r in rail_pins for g in gnd_pins)
+
+
+def _target_rail(board_doc: dict, ic: str) -> str | None:
+    """The physical rail a decoupling cap for ``ic`` must sit on."""
+    nets = board_doc.get("nets") or {}
+    inst = (board_doc.get("instances") or {}).get(ic) or {}
+    rail = inst.get("rail")
+    if rail in nets:
+        return rail
+    for p in board_doc.get("peripherals") or []:
+        if (isinstance(p, dict) and p.get("kind") == "decoupling"
+                and p.get("for") == ic and p.get("net") in nets):
+            return p["net"]
+    for r in (board_doc.get("supply") or {}).get("rails") or []:
+        name = r.get("name") if isinstance(r, dict) else None
+        if name in nets:
+            return name
+    return "+5V" if "+5V" in nets else None
 
 
 def repair_decoupling(board_doc: dict, findings: list[dict]) -> dict | None:
@@ -12,19 +52,32 @@ def repair_decoupling(board_doc: dict, findings: list[dict]) -> dict | None:
              if f["rule_id"] in ("DEC-001", "DEC-003")}
     if not needs:
         return None
-    caps = [ref for ref, inst in board_doc.get("instances", {}).items()
-            if inst.get("kind") == "cap"
-            and "100n" in str(inst.get("value", "")).lower()]
-    if not caps:
+    gnd = "GND"
+    if gnd not in (board_doc.get("nets") or {}):
         return None
     board = copy.deepcopy(board_doc)
-    used = {p.get("for") for p in board.get("peripherals", [])
-            if p.get("kind") == "decoupling"}
-    target = caps[0]
+    existing = [p for p in board.get("peripherals") or [] if isinstance(p, dict)]
+    used = {p.get("for") for p in existing if p.get("kind") == "decoupling"}
+    # Never reuse a cap already credited to another IC; never reuse one we pick
+    # twice within this repair either.
+    credited = {p.get("source_ref") for p in existing if p.get("source_ref")}
     for ic in sorted(needs - used):
+        rail = _target_rail(board, ic)
+        if rail is None:
+            return None
+        candidates = sorted(
+            ref for ref, inst in (board.get("instances") or {}).items()
+            if isinstance(inst, dict) and inst.get("kind") == "cap"
+            and ref not in credited
+            and (_cap_nF(inst) or 0) >= 100.0
+            and _cap_on_rail(board, ref, rail, gnd))
+        if not candidates:
+            return None
+        target = candidates[0]
         board.setdefault("peripherals", []).append({
             "kind": "decoupling", "for": ic, "value": "100nF",
-            "net": "+5V", "distance_mm": 2.0, "source_ref": target})
+            "net": rail, "distance_mm": 2.0, "source_ref": target})
+        credited.add(target)
         used.add(ic)
     return board
 

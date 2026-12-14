@@ -5,7 +5,8 @@ from jsonschema import Draft202012Validator
 
 from ..errors import SchemaError
 
-SUPPORTED_CIRCUITS = ("ne555_blinker_v1", "ch340n_usb_uart_v1")
+SUPPORTED_CIRCUITS = ("ne555_blinker_v1", "ch340n_usb_uart_v1",
+                      "stm32f103_min_v1")
 
 REQUIRED_SPEC_FIELDS = (
     "input", "loads", "interfaces", "environment", "dimensions",

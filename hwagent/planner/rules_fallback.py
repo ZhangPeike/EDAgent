@@ -209,15 +209,67 @@ def _plan_ch340n(prompt: str) -> dict:
     }
 
 
+def _plan_stm32f103(prompt: str) -> dict:
+    # 该最小系统由 SWD 排针提供 3.3V，板上没有 LDO；显式其他电源直接拒绝。
+    volts = [float(v) for v in re.findall(r"(\d+(?:\.\d+)?)\s*V", prompt, re.I)]
+    bad = [v for v in volts if abs(v - 3.3) > 0.2]
+    if bad or any(k in prompt for k in ("电池", "锂电", "AA", "AAA")):
+        raise UnsupportedRequest(
+            "当前 STM32 最小系统模板只支持 SWD 排针供电的 3.3V（3.135-3.465V），"
+            "板上无 LDO。可替代路径：改为 3.3V SWD 供电，或等待后续切片增加 5V/12V 电源模板。")
+    w, h, c, assumptions = _common(prompt, (55, 40), 30.0)
+    if not any(abs(v - 3.3) < 0.2 for v in volts):
+        assumptions.append(_assumption(
+            f"A{len(assumptions)+1}",
+            "未指定供电，按 SWD 排针 3.3V（3.135-3.465V）处理",
+            "外部调试器必须提供 3.3V；否则需增加电源电路后重新生成"))
+    baud_m = re.search(r"(\d{4,6})\s*(?:波特|baud|bps)", prompt, re.I)
+    baud = int(baud_m.group(1)) if baud_m else 115200
+    assumptions.append(_assumption(
+        f"A{len(assumptions)+1}",
+        f"UART 日志波特率按 {baud} 设计",
+        "波特率影响 USART1 BRR 生成值；变更后需重新生成固件"))
+    return {
+        "schema_version": 1,
+        "kind": "spec",
+        "spec": {
+            "input": {"vin_nominal_v": 3.3, "source": "SWD_3V3",
+                      "range": "3.135-3.465V"},
+            "loads": [
+                {"name": "MCU", "rail": "+3V3", "current_ma": 30},
+                {"name": "LED", "rail": "+3V3", "current_ma": 2},
+            ],
+            "interfaces": [
+                {"kind": "uart", "connector": "1x4-2.54", "logic_v": 3.3},
+                {"kind": "swd", "connector": "1x4-2.54"},
+            ],
+            "environment": {"temp_c": "0..40", "indoor": True},
+            "dimensions": {"max_mm": [w, h], "layers": 2},
+            "cost": {"cny_max": c},
+            "certification": [],
+            "mounting": {"holes": []},
+            "lifecycle": {"target": "prototype", "years": 2},
+        },
+        "design": {"circuit": "stm32f103_min_v1",
+                   "params": {"mcu": "STM32F103C8T6", "uart_baud": baud,
+                              "led": "PC13", "button": "PA0"}},
+        "assumptions": assumptions,
+        "provenance": {"planner": "rules_fallback", "confidence": "deterministic",
+                       "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
+                       "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds")},
+    }
+
+
 def plan(prompt: str) -> dict:
     text = prompt.lower()
     if "555" in text or "呼吸灯" in text:
         return _plan_555(prompt)
     if "ch340" in text or "转串口" in text or "usb 转串口" in text:
         return _plan_ch340n(prompt)
+    if "stm32" in text and ("最小系统" in prompt or "mcu" in text):
+        return _plan_stm32f103(prompt)
     raise UnsupportedRequest(
         "不支持的需求：当前可确定性生成 "
         + " / ".join(SUPPORTED_CIRCUITS)
-        + "。可替代路径：把需求改写为 555 呼吸灯或 CH340N USB 转串口，"
-          "或在 Slice 2B 后用模板扩展。"
+        + "。可替代路径：把需求改写为 555 呼吸灯、CH340N USB 转串口或 STM32F103 最小系统。"
     )

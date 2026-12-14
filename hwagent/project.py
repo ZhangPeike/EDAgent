@@ -11,7 +11,7 @@ import yaml
 from .errors import UsageError
 from .fsutil import atomic_write_text
 
-DIRS = ("checkpoints", "proposals", "bom", "reviews")
+DIRS = ("checkpoints", "proposals", "bom", "reviews", "firmware")
 FILES = {
     "requirements": "requirements.yaml",
     "board": "board.yaml",
@@ -21,6 +21,10 @@ FILES = {
     "verify": "verify.json",
     "report": "report.html",
     "project": "project.eprj3",
+    "silicon": "silicon.yaml",
+    "firmware_spec": "firmware-spec.json",
+    "migration": "migration.json",
+    "ess": "ess.json",
 }
 
 

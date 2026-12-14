@@ -39,6 +39,8 @@ KIND_TO_SCHEMA = {
     "spec": "spec",
     "ledger": "ledger",
     "proposal": "proposal",
+    "silicon": "silicon",
+    "firmware-spec": "firmware-spec",
 }
 
 _SCHEMA_CACHE: dict[str, dict] = {}

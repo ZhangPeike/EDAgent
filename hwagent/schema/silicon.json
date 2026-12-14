@@ -1,0 +1,129 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "silicon.yaml: chip configuration model (pin mux / clock tree / DMA / IRQ / RTOS)",
+  "type": "object",
+  "required": ["schema_version", "kind", "mcu", "clock_tree", "pins", "dma", "irq", "rtos"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "kind": {"const": "silicon"},
+    "mcu": {
+      "type": "object",
+      "required": ["part", "family", "adapter", "package", "core"],
+      "properties": {
+        "part": {"type": "string", "minLength": 1},
+        "family": {"type": "string", "minLength": 1},
+        "adapter": {"type": "string", "minLength": 1},
+        "package": {"type": "string", "minLength": 1},
+        "core": {"type": "string", "minLength": 1},
+        "flash_kb": {"type": "integer", "minimum": 1},
+        "ram_kb": {"type": "integer", "minimum": 1}
+      },
+      "additionalProperties": false
+    },
+    "clock_tree": {
+      "type": "object",
+      "required": ["sources", "sysclk", "buses", "flash_wait_states"],
+      "properties": {
+        "sources": {"type": "object"},
+        "sysclk": {
+          "type": "object",
+          "required": ["hz"],
+          "properties": {
+            "hz": {"type": "integer", "minimum": 1},
+            "display": {"type": "string"},
+            "source": {"type": "string"},
+            "pll": {"type": "object"}
+          },
+          "additionalProperties": true
+        },
+        "buses": {"type": "object"},
+        "flash_wait_states": {"type": "integer", "minimum": 0},
+        "peripheral_clocks": {"type": "object"}
+      },
+      "additionalProperties": false
+    },
+    "pins": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["mcu_pin", "pin_no", "signal", "mode", "net"],
+        "properties": {
+          "mcu_pin": {"type": "string", "minLength": 1},
+          "pin_no": {"type": ["string", "integer"]},
+          "signal": {"type": "string", "minLength": 1},
+          "mode": {"type": "string", "minLength": 1},
+          "alternate": {"type": "string"},
+          "init": {"type": "string"},
+          "net": {"type": "string", "minLength": 1}
+        },
+        "additionalProperties": false
+      }
+    },
+    "unused_pins": {
+      "type": "array",
+      "items": {"type": ["string", "integer"]}
+    },
+    "dma": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["peripheral", "stream"],
+        "properties": {
+          "peripheral": {"type": "string"},
+          "stream": {"type": "string"},
+          "controller": {"type": "string"},
+          "channel": {"type": "integer"},
+          "direction": {"type": "string"},
+          "priority": {"type": "string"},
+          "mode": {"type": "string"},
+          "irq": {"type": "string"}
+        },
+        "additionalProperties": true
+      }
+    },
+    "irq": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name"],
+        "properties": {
+          "name": {"type": "string"},
+          "vector": {"type": "integer"},
+          "preempt": {"type": "integer"},
+          "sub": {"type": "integer"}
+        },
+        "additionalProperties": true
+      }
+    },
+    "rtos": {
+      "type": "object",
+      "required": ["kernel", "tasks"],
+      "properties": {
+        "kernel": {"type": "string"},
+        "scheduler": {"type": "string"},
+        "tasks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "period_ms", "wcet_ms", "priority"],
+            "properties": {
+              "name": {"type": "string"},
+              "period_ms": {"type": "number", "exclusiveMinimum": 0},
+              "wcet_ms": {"type": "number", "minimum": 0},
+              "priority": {"type": "integer"},
+              "deadline_ms": {"type": "number"}
+            },
+            "additionalProperties": true
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    "power_on_sequence": {"type": "array"},
+    "sim_profiles": {"type": "object"},
+    "assumptions": {"type": "array"},
+    "provenance": {"type": "object"}
+  },
+  "additionalProperties": false
+}

@@ -1,0 +1,69 @@
+schema_version: 1
+kind: knowledge
+category: mcu_equivalence
+from_family: stm32f1
+to_family: stm32g4
+from_part: STM32F103C8T6
+to_part: STM32G431CB
+standard:
+  name: stm32f1_to_g4
+  evidence: application-note-backed
+status: draft
+source:
+  doc: "ST RM0008 (F1) + DS12589/RM0440 (G4) clock, pinout and DMA tables"
+  evidence: application-note-backed
+mappings:
+  USART1_TX:
+    from_pin: PA9
+    from_pin_no: 30
+    to_pin: PA9
+    to_pin_no: 31
+    supported: true
+  USART1_RX:
+    from_pin: PA10
+    from_pin_no: 31
+    to_pin: PA10
+    to_pin_no: 32
+    supported: true
+  HSE_IN:
+    from_pin: PD0
+    from_pin_no: 5
+    to_pin: PF0
+    to_pin_no: 5
+    supported: true
+  HSE_OUT:
+    from_pin: PD1
+    from_pin_no: 6
+    to_pin: PF1
+    to_pin_no: 6
+    supported: true
+  GPIO_OUTPUT:
+    from_pin: PC13
+    from_pin_no: 2
+    to_pin: PC13
+    to_pin_no: 2
+    supported: true
+  GPIO_INPUT:
+    from_pin: PA0
+    from_pin_no: 10
+    to_pin: PA0
+    to_pin_no: 8
+    supported: true
+  SWD:
+    from_pin: PA13/PA14
+    from_pin_no: 34/37
+    to_pin: PA13/PA14
+    to_pin_no: 37/38
+    supported: true
+  NVIC:
+    supported: true
+    note: "USART1_IRQn=37 两端一致；DMA 向量不同"
+unsupported:
+  - item: DMA/DMAMUX 请求映射
+    reason: "G4 使用 DMAMUX，USART1_TX/RX 的具体请求号未在本项目核对；迁移固件改用 USART1 IRQ TX，DMA 迁移列入人工清单"
+  - item: F1 AFIO 重映射
+    reason: "G4 无 AFIO；两端生成代码直接使用 GPIOx_AFR，无需重映射表"
+  - item: G431 完整 48 脚封装逐脚映射
+    reason: "仅已用引脚经 DS12589 核对；PCB 改版需人工复核其余引脚"
+  - item: G4 等待周期表
+    reason: "RM0440 等待周期未逐值核对；迁移固件使用保守 FLASH_LATENCY_2 并标注复核"

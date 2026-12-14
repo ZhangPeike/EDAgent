@@ -1,0 +1,63 @@
+schema_version: 1
+kind: knowledge
+category: component
+part: STM32G431CB
+family: stm32g4
+target: stm32
+package: LQFP-48
+core: cortex-m4
+flash_kb: 128
+ram_kb: 32
+clock:
+  hse_hz: {min: 4000000, max: 48000000}
+  sysclk_max_hz: 170000000
+  ahb_max_hz: 170000000
+  apb1_max_hz: 170000000
+  apb2_max_hz: 170000000
+  pll:
+    source: HSE
+    m_range: [1, 16]
+    n_range: [8, 126]
+    r_options: [2, 4, 6, 8]
+    vco_out_hz: {min: 64000000, max: 344000000}
+  # RM0440 的等待周期表未在本文件逐值核对；迁移固件使用保守 FLASH_LATENCY_2，
+  # 并在 silicon.assumptions 中标注需按 RM0440 复核。
+  flash_latency:
+    - {max_hz: 170000000, ws: 2, review: true}
+pins:
+  "1": {port: VBAT, functions: [POWER]}
+  "2": {port: PC13, functions: [GPIO]}
+  "5": {port: PF0, functions: [GPIO, OSC_IN], af: HSE}
+  "6": {port: PF1, functions: [GPIO, OSC_OUT], af: HSE}
+  "7": {port: PG10, functions: [NRST]}
+  "8": {port: PA0, functions: [GPIO, ADC, TIM]}
+  "23": {port: VSS, functions: [POWER]}
+  "24": {port: VDD, functions: [POWER]}
+  "31": {port: PA9, functions: [GPIO, USART1_TX], af: USART1}
+  "32": {port: PA10, functions: [GPIO, USART1_RX], af: USART1}
+  "35": {port: VSS, functions: [POWER]}
+  "36": {port: VDD, functions: [POWER]}
+  "37": {port: PA13, functions: [GPIO, SWDIO], af: SYS}
+  "38": {port: PA14, functions: [GPIO, SWCLK], af: SYS}
+  "45": {port: PB8, functions: [GPIO, BOOT0]}
+  "47": {port: VSS, functions: [POWER]}
+  "48": {port: VDD, functions: [POWER]}
+dma:
+  controllers: [DMA1, DMA2]
+  dmamux: true
+  requests: {}
+irq:
+  vectors:
+    USART1_IRQn: 37
+    DMA1_Channel4_IRQn: 14
+  system_exceptions:
+    SysTick: 15
+source:
+  doc: "STMicroelectronics DS12589 Rev 6 (STM32G431x6/x8/xB) Figure 8; RM0440 clock/DMA/vector tables"
+  evidence: datasheet-backed
+status: draft
+notes:
+  - "LQFP48 pinout verified against DS12589 Rev 6 Figure 8 (PA9=31, PA10=32, PA13=37, PA14=38, PF0=5, PF1=6, NRST=PG10/7, BOOT0=PB8/45)."
+  - "pin_table 仅列出本迁移已用的引脚；其余引脚未逐项核对。"
+  - "G4 使用 DMAMUX，USART1_TX/RX 的具体 DMA 请求号未在本文件核对，迁移时列入人工清单。"
+  - "flash_latency 为保守占位，需按 RM0440 等待周期表复核。"

@@ -1,0 +1,93 @@
+schema_version: 1
+kind: knowledge
+category: component
+part: STM32F103C8T6
+family: stm32f1
+target: stm32
+package: LQFP-48
+core: cortex-m3
+flash_kb: 64
+ram_kb: 20
+clock:
+  hse_hz: {min: 4000000, max: 16000000}
+  sysclk_max_hz: 72000000
+  ahb_max_hz: 72000000
+  apb1_max_hz: 36000000
+  apb2_max_hz: 72000000
+  pll: {source: HSE, mul_min: 2, mul_max: 16}
+  flash_latency:
+    - {max_hz: 24000000, ws: 0}
+    - {max_hz: 48000000, ws: 1}
+    - {max_hz: 72000000, ws: 2}
+pins:
+  "1": {port: VBAT, functions: [POWER]}
+  "2": {port: PC13, functions: [GPIO, RTC_TAMPER]}
+  "3": {port: PC14, functions: [GPIO, OSC32_IN]}
+  "4": {port: PC15, functions: [GPIO, OSC32_OUT]}
+  "5": {port: PD0, functions: [GPIO, OSC_IN], af: HSE}
+  "6": {port: PD1, functions: [GPIO, OSC_OUT], af: HSE}
+  "7": {port: NRST, functions: [RESET]}
+  "8": {port: VSSA, functions: [POWER]}
+  "9": {port: VDDA, functions: [POWER]}
+  "10": {port: PA0, functions: [GPIO, ADC12_IN0, TIM2_CH1], wkup: true}
+  "11": {port: PA1, functions: [GPIO, ADC12_IN1, TIM2_CH2]}
+  "12": {port: PA2, functions: [GPIO, ADC12_IN2, TIM2_CH3, USART2_TX]}
+  "13": {port: PA3, functions: [GPIO, ADC12_IN3, TIM2_CH4, USART2_RX]}
+  "14": {port: PA4, functions: [GPIO, ADC12_IN4, SPI1_NSS]}
+  "15": {port: PA5, functions: [GPIO, ADC12_IN5, SPI1_SCK]}
+  "16": {port: PA6, functions: [GPIO, ADC12_IN6, SPI1_MISO, TIM3_CH1]}
+  "17": {port: PA7, functions: [GPIO, ADC12_IN7, SPI1_MOSI, TIM3_CH2]}
+  "18": {port: PB0, functions: [GPIO, ADC12_IN8, TIM3_CH3]}
+  "19": {port: PB1, functions: [GPIO, ADC12_IN9, TIM3_CH4]}
+  "20": {port: PB2, functions: [GPIO, BOOT1]}
+  "21": {port: PB10, functions: [GPIO, I2C2_SCL, USART3_TX]}
+  "22": {port: PB11, functions: [GPIO, I2C2_SDA, USART3_RX]}
+  "23": {port: VSS, functions: [POWER]}
+  "24": {port: VDD, functions: [POWER]}
+  "25": {port: PB12, functions: [GPIO, SPI2_NSS]}
+  "26": {port: PB13, functions: [GPIO, SPI2_SCK]}
+  "27": {port: PB14, functions: [GPIO, SPI2_MISO]}
+  "28": {port: PB15, functions: [GPIO, SPI2_MOSI]}
+  "29": {port: PA8, functions: [GPIO, USART1_CK, TIM1_CH1]}
+  "30": {port: PA9, functions: [GPIO, USART1_TX, TIM1_CH2], af: USART1}
+  "31": {port: PA10, functions: [GPIO, USART1_RX, TIM1_CH3], af: USART1}
+  "32": {port: PA11, functions: [GPIO, USART1_CTS, USB_DM]}
+  "33": {port: PA12, functions: [GPIO, USART1_RTS, USB_DP]}
+  "34": {port: PA13, functions: [GPIO, SWDIO], af: SYS}
+  "35": {port: VSS, functions: [POWER]}
+  "36": {port: VDD, functions: [POWER]}
+  "37": {port: PA14, functions: [GPIO, SWCLK], af: SYS}
+  "38": {port: PA15, functions: [GPIO, SPI1_NSS, JTDI]}
+  "39": {port: PB3, functions: [GPIO, SPI1_SCK, JTDO]}
+  "40": {port: PB4, functions: [GPIO, SPI1_MISO, JNTRST]}
+  "41": {port: PB5, functions: [GPIO, SPI1_MOSI]}
+  "42": {port: PB6, functions: [GPIO, I2C1_SCL, TIM4_CH1]}
+  "43": {port: PB7, functions: [GPIO, I2C1_SDA, TIM4_CH2]}
+  "44": {port: BOOT0, functions: [BOOT]}
+  "45": {port: PB8, functions: [GPIO, I2C1_SCL, TIM4_CH3]}
+  "46": {port: PB9, functions: [GPIO, I2C1_SDA, TIM4_CH4]}
+  "47": {port: VSS, functions: [POWER]}
+  "48": {port: VDD, functions: [POWER]}
+dma:
+  controllers: [DMA1]
+  channels: [DMA1_Channel1, DMA1_Channel2, DMA1_Channel3, DMA1_Channel4,
+             DMA1_Channel5, DMA1_Channel6, DMA1_Channel7]
+  requests:
+    USART1_TX: DMA1_Channel4
+    USART1_RX: DMA1_Channel5
+    SPI1_TX: DMA1_Channel3
+    SPI1_RX: DMA1_Channel2
+irq:
+  vectors:
+    DMA1_Channel4_IRQn: 14
+    DMA1_Channel5_IRQn: 15
+    USART1_IRQn: 37
+  system_exceptions:
+    SysTick: 15
+source:
+  doc: "STMicroelectronics DS5319 Rev 20 (STM32F103x8/xB) Figure 8/Table 5; RM0008 clock/DMA/vector tables"
+  evidence: datasheet-backed
+status: verified
+notes:
+  - "LQFP48 pinout verified against DS5319 Rev 20 Figure 8 (PA9=30, PA10=31, PA13=34, PA14=37, BOOT0=44)."
+  - "DMA1_Channel4/5 are the USART1_TX/RX DMA requests in RM0008."

@@ -71,10 +71,13 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--to", required=True)
     r.add_argument("--json", action="store_true")
 
-    pt = sub.add_parser("parts", help="器件目录查询（无会话时只读缓存/目录）")
+    pt = sub.add_parser("parts", help="器件目录查询（--live 走嘉立创EDA 在线库）")
     pt.add_argument("query", nargs="?", default=None)
     pt.add_argument("--lcsc", default=None)
     pt.add_argument("--catalog", default=None)
+    pt.add_argument("--package", default=None)
+    pt.add_argument("--live", action="store_true",
+                    help="用嘉立创EDA 在线库实时搜索（只读，不改目录）")
     pt.add_argument("--json", action="store_true")
 
     _add_revise_parser(sub)
@@ -301,8 +304,40 @@ def cmd_restore(args) -> int:
     return 0
 
 
+def _cmd_parts_live(args) -> int:
+    from .errors import HwagentError
+    from .parts.live import LcedaLibQuery
+
+    if not args.lcsc and not args.query:
+        raise UsageError("需要关键词或 --lcsc")
+    q = LcedaLibQuery()
+    try:
+        q.open()
+        if args.lcsc:
+            part = q.by_lcsc(args.lcsc)
+            payload = {"command": "parts", "live": True, "lcsc": args.lcsc,
+                       "found": part is not None, "part": part}
+        else:
+            rows = q.search(args.query)
+            if args.package:
+                needle = args.package.lower()
+                rows = [r for r in rows
+                        if needle in str(r.get("package") or "").lower()]
+            payload = {"command": "parts", "live": True, "query": args.query,
+                       "package": args.package, "count": len(rows), "results": rows}
+    except Exception as e:  # noqa: BLE001 - surface live failure as domain error
+        raise HwagentError(f"在线库查询失败: {e}") from e
+    finally:
+        q.close()
+    _emit(payload, args.json,
+          lambda p: print(json.dumps(p, ensure_ascii=False, indent=2)))
+    return 0
+
+
 def cmd_parts(args) -> int:
     cfg = load_config()
+    if getattr(args, "live", False):
+        return _cmd_parts_live(args)
     catalog = Catalog.load(args.catalog or cfg.parts_catalog)
     if args.lcsc:
         part = catalog.by_lcsc(args.lcsc)

@@ -9,7 +9,7 @@
 | Slice 1（已完成） | — | 可信知识库 + interface-check 规则引擎 + RAG 文本层 + `validate/rules/check/learn/search` | ✅ 已合并 |
 | Slice 2A | [`2026-12-13-slice2a-deterministic-core.md`](./2026-12-13-slice2a-deterministic-core.md) | 确定性规划 → board.yaml → 选型 → 网表 → 台账 → checkpoint/回滚 → 离线复验 → HTML 报告 → `new/revise/verify/status/board/restore/parts`；案例①②③离线验收 | ✅ 已完成（离线核心；153+ tests） |
 | Slice 2B | [`2026-12-13-slice2b-eda-execution.md`](./2026-12-13-slice2b-eda-execution.md) | 嘉立创EDA 执行层：session/invoke、`.eprj3` 工程创建、Source API 原理图、Canvas API PCB、焊盘赋网、2 层网格 A* 布线器、编辑器 ERC/DRC/DFM、Gerber/BOM/坐标导出、live lib_query 价格刷新 | ✅ 已完成（live E2E ①②③；1 条 headless Netlist Error 已知限制） |
-| Slice 3 | 待编写 | ESS：`silicon.yaml`、STM32 BSP/驱动/固件生成、构建/静态检查、仿真/HIL、同厂迁移；案例④⑤ | 依赖 2A/2B |
+| Slice 3 | [`2026-12-14-slice3-ess.md`](./2026-12-14-slice3-ess.md) | ESS：`silicon.yaml`、STM32 HAL BSP/驱动/固件生成、构建/静态检查、仿真/HIL、同厂迁移；案例④⑤ | ✅ 已完成（真实 arm-none-eabi-gcc 编译 + clang-tidy/cppcheck 0 error + host 回归 + F1→G4 迁移；QEMU/live EDA 受环境阻塞如实标未执行） |
 | Slice 4 | 待编写 | E3/S1：FMUv6X 参考工程、ADIS16470 增量改版、PX4 板级配置生成与结构化 diff、构建验证；案例⑦ | 依赖 2B/3 |
 | Slice 5 | 待编写 | RAG 阶段 2/3（Office/OCR/ASR/VLM + 图一致性校验）、SPICE（ngspice 外部子进程）、隐藏案例 eval、评审反馈闭环 | 依赖 2A |
 

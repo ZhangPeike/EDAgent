@@ -39,6 +39,35 @@ hwagent restore projects/blink1 --to projects/blink1/checkpoints/<快照目录>
 `new` 默认使用编辑器；`--offline` 强制离线确定性核心，`--no-export` 跳过制造文件导出。
 当 `lceda-pro` 不可用时，`new` 如实降级为离线核心并把 EDA 相关项标为未执行，不会伪报通过。
 
+## ESS 固件（Slice 3）
+
+以 `board.yaml` + 网表 + MCU 手册为唯一事实源，确定性生成 `silicon.yaml`（引脚复用/时钟树/
+DMA/中断/RTOS）与 `firmware/`（ST HAL BSP + HAL 形态驱动 + 固件骨架），工具链做裁判。
+
+```bash
+# 案例 ④：STM32F103C8T6 最小系统（LED/按键/UART 日志）
+hwagent new "STM32F103C8T6 最小系统板：LED、按键、UART 日志" -o projects/mcu1 --no-llm
+hwagent fw init projects/mcu1 --mcu STM32F103C8T6   # silicon.yaml + firmware/ + tests/fw/
+hwagent fw build projects/mcu1                        # arm-none-eabi-gcc 真实编译
+hwagent fw check projects/mcu1                        # clang-tidy + cppcheck 0-error 门禁
+hwagent fw test  projects/mcu1 --target host          # 同一测试套件（host）
+hwagent fw test  projects/mcu1 --target sim           # QEMU 仿真（需 qemu-system-arm）
+
+# 案例 ⑤：同厂换型迁移
+hwagent fw migrate projects/mcu1 --to STM32G431CB
+```
+
+生成物：`silicon.yaml`、`firmware-spec.json`、`firmware/`、`tests/fw/`、`ess.json`、
+`migration.json`、`firmware/build.json`、`firmware/check.json`。
+
+依赖：`arm-none-eabi-gcc` + `cmake` + `ninja`（构建）、`clang-tidy` + `cppcheck`（检查）、
+`qemu-system-arm`（仿真，可选）。ST HAL/CMSIS 已按固定 commit 存入 `vendor/`（BSD-3 /
+Apache-2.0），离线可构建。
+
+**ESS 诚实边界**：生成固件是骨架 + 示例业务逻辑，非量产；STM32 目标使用 ST HAL/CMSIS
+（非完整 CubeMX 工程）；实时性以实板测量为准，不承诺安全认证；工具链/仿真器缺失时
+明确标注“未构建/未检查/未仿真”，绝不伪报通过。
+
 ## 产出与路径
 
 | 路径 | 内容 |

@@ -77,6 +77,10 @@ def test_qemu_timeout_fails(monkeypatch, tmp_path):
 
 
 def test_host_backend_runs_suite(tmp_path):
+    build_dir = tmp_path / "firmware/build/host"
+    build_dir.mkdir(parents=True)
+    (build_dir / "fw_tests_host.elf").write_text("fake")
+
     class P:
         root = tmp_path
 

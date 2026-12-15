@@ -135,6 +135,12 @@ class HostBackend:
             return TestRunResult(self.name, "fail", False,
                                  output_tail=bld[2][-400:], complete=False)
         exe = build_dir / "fw_tests_host"
+        if not exe.exists():
+            exe = build_dir / "fw_tests_host.elf"
+        if not exe.exists():
+            return TestRunResult(self.name, "fail", False,
+                                 output_tail="缺少 fw_tests_host 可执行文件",
+                                 complete=False)
         rc, out, err = runner([str(exe)], project.root, timeout_s=timeout_s)
         tests, done = _parse_tests(out or "")
         failed = [t for t in tests if t["status"] == "fail"]

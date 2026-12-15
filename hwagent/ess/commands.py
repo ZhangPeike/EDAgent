@@ -206,6 +206,7 @@ def cmd_fw_migrate(args) -> int:
                 "status": "applied_unverified" if passed else "failed"})
     _write_ess(project, ess)
     _render(project, ess)
+    applied = {k: v for k, v in applied.items() if k != "command"}
     payload = _fw_payload(
         "fw migrate", status="applied_unverified" if passed else "failed",
         passed=passed, complete=complete,

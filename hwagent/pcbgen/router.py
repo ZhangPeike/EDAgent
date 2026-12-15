@@ -354,7 +354,7 @@ def _route_one(grid, net, pads, clearance):
     return tracks, vias
 
 
-def _mark_pads(grid, pads, clearance):
+def _mark_pads(grid, pads, clearance, max_route_half=MAX_ROUTE_HALF):
     # Pad keep-outs live in their own per-cell set of pad nets, so overlapping
     # keep-outs of different nets are all preserved. GND is included: it is a
     # copper obstacle even though GND itself is never routed.
@@ -363,14 +363,15 @@ def _mark_pads(grid, pads, clearance):
             continue
         # Expand for the widest routing net, not this pad's own net width: any
         # foreign track may pass here and needs clearance + its half-width.
-        hx = p.w / 2.0 + clearance + MAX_ROUTE_HALF
-        hy = p.h / 2.0 + clearance + MAX_ROUTE_HALF
+        hx = p.w / 2.0 + clearance + max_route_half
+        hy = p.h / 2.0 + clearance + max_route_half
         layers = (p.layer,) if p.layer in (1, 2) else (1, 2)
         grid.mark_pad_rect(p.x - hx, p.y - hy, p.x + hx, p.y + hy, p.net, layers)
 
 
 def route(board_doc: dict, pads: list[PadInfo], netlist: dict,
-          step: int = 10, clearance: float = 6.0) -> RouteResult:
+          step: int = 10, clearance: float = 6.0,
+          max_route_half: float = MAX_ROUTE_HALF) -> RouteResult:
     outline = board_doc["board"]["outline"]
     w = mm_to_mil(outline["width_mm"])
     h = mm_to_mil(outline["height_mm"])
@@ -400,7 +401,7 @@ def route(board_doc: dict, pads: list[PadInfo], netlist: dict,
     best: RouteResult | None = None
     for order in orders:
         grid.reset()
-        _mark_pads(grid, pads, clearance)
+        _mark_pads(grid, pads, clearance, max_route_half)
         tracks, vias, failed = [], [], []
         for net in order:
             ps = sorted(nets[net], key=lambda p: (p.x, p.y, p.pin))

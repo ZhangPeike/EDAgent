@@ -23,6 +23,13 @@ _SIZES = {
     # board outline when edge-anchored.
     "SW-SMD-4P": (300, 220),
     "LED-SMD-4P": (140, 80),
+    # LQFP-48 (7x7 mm body, 0.5 mm pitch): conservative courtyard.
+    "LQFP-48": (420, 420),
+    "LQFP48": (420, 420),
+    # 3225 crystal (3.2x2.5 mm).
+    "XTAL-SMD-3225": (160, 140),
+    "SMD-3225": (160, 140),
+    "3225": (160, 140),
 }
 
 

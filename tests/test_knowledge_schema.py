@@ -9,11 +9,12 @@ def test_all_knowledge_artifacts_valid():
     assert not bad, bad
 
 
-def test_six_knowledge_artifacts_present():
+def test_knowledge_artifacts_present():
     results = loader.validate_paths([str(KB / "boards"), str(KB / "circuits"),
                                      str(KB / "components"), str(KB / "templates")])
-    # 2 boards/circuits + 2 components(adis, fmuv6x) + 2 templates = 6
-    assert len(results) == 6
+    # 2 boards/circuits + 2 prior components(adis, fmuv6x) + 2 templates
+    # + 3 ESS MCU/equivalence artifacts = 9
+    assert len(results) == 9
     assert all(r["valid"] for r in results)
 
 

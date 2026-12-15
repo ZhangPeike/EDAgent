@@ -20,7 +20,42 @@ from .project import Project
 from .safety import restore
 from .verify.loop import verify_project
 
-STUB_COMMANDS = ["sim", "review", "eval", "fw", "app"]
+STUB_COMMANDS = ["sim", "review", "eval", "app"]
+
+
+def _add_fw_parser(sub):
+    fw = sub.add_parser("fw", help="ESS 固件生成/构建/检查/仿真/迁移")
+    fws = fw.add_subparsers(dest="fw_cmd", required=True)
+
+    p = fws.add_parser("init", help="生成 silicon.yaml + BSP/驱动/固件骨架")
+    p.add_argument("project")
+    p.add_argument("--mcu", required=True)
+    p.add_argument("--spec", default=None)
+    p.add_argument("--json", action="store_true")
+
+    p = fws.add_parser("build", help="编译固件（arm-none-eabi-gcc）")
+    p.add_argument("project")
+    p.add_argument("--profile", choices=["target", "sim"], default="target")
+    p.add_argument("--json", action="store_true")
+
+    p = fws.add_parser("check", help="静态检查 0-error 门禁")
+    p.add_argument("project")
+    p.add_argument("--profile", choices=["target", "sim"], default="target")
+    p.add_argument("--strict", action="store_true")
+    p.add_argument("--json", action="store_true")
+
+    p = fws.add_parser("test", help="运行同一测试套件（sim/host/hil）")
+    p.add_argument("project")
+    p.add_argument("--target", choices=["sim", "host", "hil"], default="sim")
+    p.add_argument("--suite", default="tests/fw")
+    p.add_argument("--json", action="store_true")
+
+    p = fws.add_parser("migrate", help="换型迁移 + 回归")
+    p.add_argument("project")
+    p.add_argument("--to", required=True)
+    p.add_argument("--clock-policy", choices=["preserve", "max"], default="preserve")
+    p.add_argument("--json", action="store_true")
+    return fw
 
 
 def _add_revise_parser(sub):
@@ -81,6 +116,7 @@ def build_parser() -> argparse.ArgumentParser:
     pt.add_argument("--json", action="store_true")
 
     _add_revise_parser(sub)
+    _add_fw_parser(sub)
 
     x = sub.add_parser("validate", help="schema + evidence-gate + L2 reference validation")
     x.add_argument("paths", nargs="+")
@@ -588,6 +624,11 @@ def cmd_export(args) -> int:
     return 0
 
 
+def _cmd_fw(args) -> int:
+    from .ess.commands import cmd_fw
+    return cmd_fw(args)
+
+
 def cmd_stub(args) -> int:
     print(f"hwagent: '{args.cmd}' is not available in this slice",
           file=sys.stderr)
@@ -608,6 +649,7 @@ HANDLERS = {
     "search": cmd_search,
     "revise": cmd_revise,
     "export": cmd_export,
+    "fw": _cmd_fw,
     **{name: cmd_stub for name in STUB_COMMANDS},
 }
 

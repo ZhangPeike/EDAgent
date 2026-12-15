@@ -15,7 +15,8 @@ def _status_cn(status: str) -> str:
 
 def render_report(title: str, verify: dict, board: dict, ledger: dict,
                   bom: list[dict], assumptions: list[dict],
-                  rule_stats: dict | None = None) -> str:
+                  rule_stats: dict | None = None,
+                  ess: dict | None = None) -> str:
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     checks = verify.get("checks") or []
     unverified = verify.get("unverified") or []
@@ -52,6 +53,61 @@ def render_report(title: str, verify: dict, board: dict, ledger: dict,
     unverified_rows = "\n".join(f"<li>{_e(u)}</li>" for u in unverified) \
         or "<li>无</li>"
 
+    ess_html = ""
+    if ess:
+        clock = ess.get("clock_tree") or {}
+        sysclk = clock.get("sysclk") or {}
+        buses = clock.get("buses") or {}
+        clock_rows = "".join(
+            f"<tr><td>{_e(k)}</td><td>{_e(v.get('hz'))}</td><td>{_e(v.get('prescaler'))}</td></tr>"
+            for k, v in buses.items())
+        pin_rows = "".join(
+            f"<tr><td>{_e(p.get('mcu_pin'))}</td><td>{_e(p.get('pin_no'))}</td>"
+            f"<td>{_e(p.get('signal'))}</td><td>{_e(p.get('mode'))}</td>"
+            f"<td>{_e(p.get('net'))}</td></tr>"
+            for p in (ess.get("pins") or []))
+        dma_rows = "".join(
+            f"<tr><td>{_e(d.get('peripheral'))}</td><td>{_e(d.get('stream'))}</td>"
+            f"<td>{_e(d.get('direction'))}</td><td>{_e(d.get('priority'))}</td></tr>"
+            for d in (ess.get("dma") or [])) or "<tr><td colspan='4'>无</td></tr>"
+        irq_rows = "".join(
+            f"<tr><td>{_e(i.get('name'))}</td><td>{_e(i.get('vector'))}</td>"
+            f"<td>{_e(i.get('preempt'))}</td></tr>"
+            for i in (ess.get("irq") or []))
+        build = ess.get("build") or {}
+        static = ess.get("static") or {}
+        test = ess.get("test") or {}
+        mig = ess.get("migration") or {}
+        mig_rows = "".join(
+            f"<tr><td>{_e(d.get('category'))}</td><td>{_e(d.get('item'))}</td>"
+            f"<td>{_e(d.get('before'))}</td><td>{_e(d.get('after'))}</td>"
+            f"<td>{_e(d.get('action'))}</td><td>{_e(d.get('note'))}</td></tr>"
+            for d in (mig.get("diff") or []))
+        manual_rows = "".join(
+            f"<tr><td>{_e(u.get('item'))}</td><td>{_e(u.get('reason'))}</td></tr>"
+            for u in (mig.get("unsupported") or [])) or "<tr><td colspan='2'>无</td></tr>"
+        ess_html = f"""
+<h2>固件（ESS）时钟树</h2>
+<p>MCU：{_e(ess.get('mcu', {}).get('part'))}　SYSCLK：{_e(sysclk.get('hz'))} Hz
+（{_e(sysclk.get('source'))}）　Flash 等待：{_e(clock.get('flash_wait_states'))}</p>
+<table><tr><th>总线</th><th>频率 (Hz)</th><th>预分频</th></tr>{clock_rows}</table>
+<h2>引脚映射与网表交叉核对</h2>
+<table><tr><th>MCU 引脚</th><th>引脚号</th><th>信号</th><th>模式</th><th>网络</th></tr>{pin_rows}</table>
+<h2>DMA / 中断</h2>
+<table><tr><th>外设</th><th>流/通道</th><th>方向</th><th>优先级</th></tr>{dma_rows}</table>
+<table><tr><th>中断</th><th>向量</th><th>抢占优先级</th></tr>{irq_rows}</table>
+<h2>构建 / 静态检查 / 仿真</h2>
+<p>构建：{_e(build.get('status'))}　静态检查：{_e(static.get('status'))}
+（error {_e(static.get('errors'))} / warning {_e(static.get('warnings'))}）
+仿真：{_e(test.get('status'))}（backend {_e(test.get('backend'))}）</p>
+<h2>迁移影响面</h2>
+<table><tr><th>类别</th><th>项</th><th>变更前</th><th>变更后</th><th>动作</th><th>备注</th></tr>{mig_rows}</table>
+<h2>人工迁移清单</h2>
+<table><tr><th>项</th><th>原因</th></tr>{manual_rows}</table>
+<p class="unverified">诚实边界：生成固件为骨架+示例业务逻辑，非量产；实时性以实板测量为准；
+仿真机器不等于实芯片；不承诺安全认证。</p>
+"""
+
     return f"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <title>{_e(title)} · hwagent 评审包</title>
@@ -84,11 +140,12 @@ code{{background:#f5f5f5;padding:.1rem .25rem}}
 <table><tr><th>位号</th><th>LCSC</th><th>型号</th><th>数量</th><th>单价</th><th>价格来源</th></tr>{bom_rows}</table>
 <p>成本合计：{_e(metrics.get('cost_cny', '未知'))} 元；板面积：
 {_e(metrics.get('area_mm2', '未知'))} mm²；规则统计：{_e(rule_stats)}</p>
+{ess_html}
 <h2>已知限制</h2>
 <ul>
 <li>价格来源为 estimate 的料号为估算值，下单前需在线复核。</li>
 <li>本报告不替代 ERC/DRC/DFM；未执行项不得视为通过。</li>
-<li>生成固件/行业模板不在本切片范围。</li>
+<li>{'生成固件为骨架+示例业务逻辑，非量产；详见上方 ESS 段。' if ess else '生成固件/行业模板不在本切片范围。'}</li>
 </ul>
 </body></html>
 """

@@ -278,11 +278,23 @@ def _usb_gap_keepouts(board_doc: dict, pads: list[dict]) -> list[dict]:
     return keepouts
 
 
+def _routing_profile(board_doc: dict) -> dict:
+    """Fine-pitch profile for LQFP/QFP boards (0.5 mm pitch)."""
+    for inst in (board_doc.get("instances") or {}).values():
+        pkg = str(inst.get("package") or "").upper()
+        if pkg.startswith("LQFP") or pkg.startswith("QFP"):
+            return {"step": 5, "clearance": 6.0, "max_route_half": 6.0}
+    return {"step": 10, "clearance": 6.0}
+
+
 def route_and_emit(adapter, eda, board_doc: dict, pads: list[dict],
                    netlist: dict, allow_editor_fallback: bool = True) -> dict:
     pinfos = [PadInfo(p["ref"], p["pin"], p["x"], p["y"], p["w"], p["h"],
                       p["net"], p.get("layer", 1)) for p in pads]
-    result = route(board_doc, pinfos, _net_members(netlist))
+    prof = _routing_profile(board_doc)
+    result = route(board_doc, pinfos, _net_members(netlist),
+                   step=prof["step"], clearance=prof["clearance"],
+                   max_route_half=prof.get("max_route_half", 16.0))
     own_tracks = len(result.tracks)
     own_vias = len(result.vias)
     rats: list[str] = []

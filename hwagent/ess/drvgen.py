@@ -52,6 +52,7 @@ def _hal_stm32(silicon: dict, baud: int) -> str:
 #include "{p}_hal.h"
 #include "drivers/hal.h"
 #include "drivers/uart.h"
+#include "bsp/board.h"
 #include <string.h>
 
 #ifdef HWAGENT_SIM

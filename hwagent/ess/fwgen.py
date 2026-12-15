@@ -278,6 +278,7 @@ def _cmake(silicon: dict) -> str:
 cmake_minimum_required(VERSION 3.16)
 project(firmware C ASM)
 set(CMAKE_C_STANDARD 11)
+set(CMAKE_EXECUTABLE_SUFFIX ".elf")
 
 set(HWAGENT_VENDOR_DIR "${{CMAKE_CURRENT_SOURCE_DIR}}/../../.." CACHE PATH "hwagent vendor/")
 set(VENDOR "${{HWAGENT_VENDOR_DIR}}/vendor/stm32/{sub}")

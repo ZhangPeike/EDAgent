@@ -83,7 +83,7 @@ def run_command(cmd: list[str], cwd: Path, timeout_s: int = 300) -> tuple[int, s
 
 
 def _parse_size(text: str) -> dict:
-    m = re.search(r"^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+\S+", text, re.M)
+    m = re.search(r"^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+\S+", text, re.M)
     if not m:
         return {}
     text_n, data_n, bss_n = int(m.group(1)), int(m.group(2)), int(m.group(3))

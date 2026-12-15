@@ -65,6 +65,12 @@ def _conf(silicon: dict) -> str:
 #if !defined (LSI_VALUE)
 #define LSI_VALUE 40000U
 #endif
+#if !defined (HSI48_VALUE)
+#define HSI48_VALUE 48000000U
+#endif
+#if !defined (EXTERNAL_CLOCK_VALUE)
+#define EXTERNAL_CLOCK_VALUE 48000U
+#endif
 #define TICK_INT_PRIORITY 0x0FU
 #define USE_RTOS 0U
 #define PREFETCH_ENABLE 1U

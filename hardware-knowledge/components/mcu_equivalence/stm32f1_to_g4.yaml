@@ -37,6 +37,18 @@ mappings:
     to_pin: PF1
     to_pin_no: 6
     supported: true
+  OSC_IN:
+    from_pin: PD0
+    from_pin_no: 5
+    to_pin: PF0
+    to_pin_no: 5
+    supported: true
+  OSC_OUT:
+    from_pin: PD1
+    from_pin_no: 6
+    to_pin: PF1
+    to_pin_no: 6
+    supported: true
   GPIO_OUTPUT:
     from_pin: PC13
     from_pin_no: 2

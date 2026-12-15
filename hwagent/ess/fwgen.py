@@ -308,6 +308,7 @@ add_executable(firmware
 target_compile_definitions(firmware PRIVATE {define} USE_HAL_DRIVER
   $<$<BOOL:${{HWAGENT_SIM}}>:HWAGENT_SIM>)
 target_link_options(firmware PRIVATE
+  -nostartfiles
   -T${{CMAKE_CURRENT_SOURCE_DIR}}/link/$<IF:$<BOOL:${{HWAGENT_SIM}}>,sim,target>.ld
   -Wl,-Map=${{CMAKE_CURRENT_BINARY_DIR}}/firmware.map)
 

@@ -90,7 +90,9 @@ class QemuBackend:
             return TestRunResult(self.name, "fail", False, machine=prof,
                                  unverified=list(prof.get("limitations") or []),
                                  output_tail=str(e)[-400:], complete=False)
-        tests, done = _parse_tests(out or "")
+        # QEMU writes the semihosting console to stderr, so parse both streams.
+        text = (out or "") + (err or "")
+        tests, done = _parse_tests(text)
         failed = [t for t in tests if t["status"] == "fail"]
         passed = done and not failed and bool(tests)
         unverified = list(prof.get("limitations") or [])
@@ -102,7 +104,7 @@ class QemuBackend:
             summary={"passed": sum(1 for t in tests if t["status"] == "pass"),
                      "failed": len(failed),
                      "skipped": sum(1 for t in tests if t["status"] == "skip")},
-            unverified=unverified, output_tail=(out or "")[-400:],
+            unverified=unverified, output_tail=text[-400:],
             complete=False)  # sim != real board; never claim completeness
 
 

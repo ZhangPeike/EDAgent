@@ -77,8 +77,19 @@ def detect_toolchain(config=None) -> dict[str, ToolStatus]:
 
 
 def run_command(cmd: list[str], cwd: Path, timeout_s: int = 300) -> tuple[int, str, str]:
-    proc = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True,
-                          timeout=timeout_s)
+    try:
+        proc = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True,
+                              timeout=timeout_s)
+    except subprocess.TimeoutExpired as e:
+        # Kill the child but keep whatever it printed: a simulation that
+        # finished its suite and then idled must still count as evidence.
+        out = e.stdout or ""
+        err = e.stderr or ""
+        if isinstance(out, bytes):
+            out = out.decode("utf-8", "replace")
+        if isinstance(err, bytes):
+            err = err.decode("utf-8", "replace")
+        return 124, out, err
     return proc.returncode, proc.stdout, proc.stderr
 
 

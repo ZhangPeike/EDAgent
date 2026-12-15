@@ -98,11 +98,18 @@ def build_silicon(*, board_doc: dict, netlist_doc: dict, mcu_mpn: str,
         tx = Stm32Target().dma_for(facts, f"{name}_TX")
         if tx is None:
             raise DesignError(f"知识库未给出 {name}_TX 的 DMA 请求映射")
-        tx["irq"] = f"{name}_IRQn"
+        stream = tx.get("stream") or ""
+        tx["irq"] = (stream + "_IRQn") if stream.startswith("DMA1_Channel") else f"{name}_IRQn"
         dma.append(tx)
-        vector = Stm32Target().irq_vector(facts, f"{name}_IRQn")
-        irq.append({"name": f"{name}_IRQn", "vector": vector,
-                    "preempt": 3, "sub": 0})
+        for irq_name, preempt in ((f"{name}_IRQn", 3),
+                                  (tx.get("irq"), 2)):
+            if not irq_name:
+                continue
+            vector = Stm32Target().irq_vector(facts, irq_name)
+            if vector is None:
+                raise DesignError(f"知识库未给出 {irq_name} 的向量号")
+            irq.append({"name": irq_name, "vector": vector,
+                        "preempt": preempt, "sub": 0})
     irq.append({"name": "SysTick", "preempt": 15, "sub": 0})
 
     tasks = (firmware_spec.get("tasks") or [])

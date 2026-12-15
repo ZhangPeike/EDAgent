@@ -17,6 +17,7 @@ class Config:
     model: str = "deepseek-chat"
     rules_dir: str = "hardware-knowledge/interfaces"
     parts_catalog: str = "hardware-knowledge/parts/catalog.json"
+    ess: dict | None = None
 
     @property
     def llm_enabled(self) -> bool:
@@ -39,4 +40,5 @@ def load_config(path: str | Path | None = None) -> Config:
         model=env.get("HWAGENT_LLM_MODEL") or llm.get("model") or "deepseek-chat",
         rules_dir=doc.get("rules_dir", "hardware-knowledge/interfaces"),
         parts_catalog=doc.get("parts_catalog", "hardware-knowledge/parts/catalog.json"),
+        ess=doc.get("ess") or None,
     )

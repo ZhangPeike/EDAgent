@@ -55,7 +55,8 @@ def render_report(title: str, verify: dict, board: dict, ledger: dict,
 
     ess_html = ""
     if ess:
-        clock = ess.get("clock_tree") or {}
+        sil = ess.get("silicon") or ess
+        clock = sil.get("clock_tree") or {}
         sysclk = clock.get("sysclk") or {}
         buses = clock.get("buses") or {}
         clock_rows = "".join(
@@ -65,15 +66,15 @@ def render_report(title: str, verify: dict, board: dict, ledger: dict,
             f"<tr><td>{_e(p.get('mcu_pin'))}</td><td>{_e(p.get('pin_no'))}</td>"
             f"<td>{_e(p.get('signal'))}</td><td>{_e(p.get('mode'))}</td>"
             f"<td>{_e(p.get('net'))}</td></tr>"
-            for p in (ess.get("pins") or []))
+            for p in (sil.get("pins") or []))
         dma_rows = "".join(
             f"<tr><td>{_e(d.get('peripheral'))}</td><td>{_e(d.get('stream'))}</td>"
             f"<td>{_e(d.get('direction'))}</td><td>{_e(d.get('priority'))}</td></tr>"
-            for d in (ess.get("dma") or [])) or "<tr><td colspan='4'>无</td></tr>"
+            for d in (sil.get("dma") or [])) or "<tr><td colspan='4'>无</td></tr>"
         irq_rows = "".join(
             f"<tr><td>{_e(i.get('name'))}</td><td>{_e(i.get('vector'))}</td>"
             f"<td>{_e(i.get('preempt'))}</td></tr>"
-            for i in (ess.get("irq") or []))
+            for i in (sil.get("irq") or []))
         build = ess.get("build") or {}
         static = ess.get("static") or {}
         test = ess.get("test") or {}
@@ -88,7 +89,7 @@ def render_report(title: str, verify: dict, board: dict, ledger: dict,
             for u in (mig.get("unsupported") or [])) or "<tr><td colspan='2'>无</td></tr>"
         ess_html = f"""
 <h2>固件（ESS）时钟树</h2>
-<p>MCU：{_e(ess.get('mcu', {}).get('part'))}　SYSCLK：{_e(sysclk.get('hz'))} Hz
+<p>MCU：{_e(sil.get('mcu', {}).get('part'))}　SYSCLK：{_e(sysclk.get('hz'))} Hz
 （{_e(sysclk.get('source'))}）　Flash 等待：{_e(clock.get('flash_wait_states'))}</p>
 <table><tr><th>总线</th><th>频率 (Hz)</th><th>预分频</th></tr>{clock_rows}</table>
 <h2>引脚映射与网表交叉核对</h2>

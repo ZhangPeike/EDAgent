@@ -66,9 +66,19 @@ def _io_from_signals(ref: str, inst: dict) -> list[dict]:
     return out
 
 
+def _family_from_mpn(mpn: str) -> str:
+    m = (mpn or "").upper()
+    if "STM32G4" in m:
+        return "stm32g4"
+    if "STM32F1" in m:
+        return "stm32f1"
+    return "stm32f1"
+
+
 def derive_firmware_spec(*, board_doc: dict, mcu_mpn: str | None = None,
                          clock_hz: int = 72_000_000,
-                         uart_baud: int = 115_200) -> dict:
+                         uart_baud: int | None = None,
+                         family: str | None = None) -> dict:
     """Deterministically derive a firmware spec from the board model.
 
     No model, no free-form code. Every value comes from board.yaml.
@@ -77,6 +87,13 @@ def derive_firmware_spec(*, board_doc: dict, mcu_mpn: str | None = None,
     mpn = mcu_mpn or inst.get("mpn") or ""
     io = _io_from_signals(ref, inst)
     has_uart = any(str(s.get("peripheral") or "").startswith("USART") for s in io)
+    if uart_baud is None:
+        for p in board_doc.get("peripherals") or []:
+            if isinstance(p, dict) and p.get("kind") == "uart":
+                uart_baud = int(p.get("baud") or 115_200)
+                break
+    uart_baud = int(uart_baud or 115_200)
+    fam = family or _family_from_mpn(mpn)
     uart = ([{"name": "USART1", "baud": uart_baud, "oversampling": 16}]
             if has_uart else [])
     protocols = ([{"name": "log_uart", "kind": "uart",
@@ -87,7 +104,7 @@ def derive_firmware_spec(*, board_doc: dict, mcu_mpn: str | None = None,
         "schema_version": 1,
         "kind": "firmware-spec",
         "mcu": mpn,
-        "target": {"adapter": "stm32", "family": "stm32f1",
+        "target": {"adapter": "stm32", "family": fam,
                    "hal": "st-hal-vendor"},
         "clock_requirements": {
             "sysclk_hz": clock_hz, "policy": "preserve",

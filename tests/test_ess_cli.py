@@ -63,6 +63,23 @@ def test_fw_init_generates_silicon_and_firmware(tmp_path, capsys):
     assert (p.root / "tests/fw/suite.yaml").exists()
 
 
+def test_report_does_not_fabricate_pass_without_verify(tmp_path):
+    p = _make_project(tmp_path)
+    assert main(["fw", "init", str(p.root), "--mcu", "STM32F103C8T6", "--json"]) == 0
+    html = (p.root / "report.html").read_text(encoding="utf-8")
+    assert "未通过" in html
+    assert "硬件验证未执行" in html
+
+
+def test_report_renders_ess_sections(tmp_path):
+    p = _make_project(tmp_path)
+    assert main(["fw", "init", str(p.root), "--mcu", "STM32F103C8T6", "--json"]) == 0
+    html = (p.root / "report.html").read_text(encoding="utf-8")
+    assert "固件（ESS）时钟树" in html
+    assert "PA9" in html and "UART1_TX" in html
+    assert "DMA1_Channel4" in html
+
+
 def test_fw_init_requires_mcu(tmp_path):
     p = _make_project(tmp_path)
     with pytest.raises(SystemExit) as e:

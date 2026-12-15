@@ -6,6 +6,7 @@ from pathlib import Path
 
 import yaml
 
+from ..config import load_config
 from ..errors import DesignError, HwagentError, UsageError
 from ..fsutil import atomic_write_text
 from ..knowledge import loader
@@ -49,11 +50,14 @@ def _render(project, ess: dict | None = None) -> None:
     """Best-effort report refresh; ESS must not break reporting."""
     try:
         board = project.read_doc("board")
-        ledger = project.read_doc("constraints")
-        verify = project.read_json("verify") or {"passed": True, "complete": False,
-                                                 "checks": [], "unverified": [],
-                                                 "findings": [], "repairs": [],
-                                                 "metrics": {}}
+        try:
+            ledger = project.read_doc("constraints")
+        except Exception:  # noqa: BLE001 - report still useful without a ledger
+            ledger = {"constraints": []}
+        verify = project.read_json("verify") or {
+            "passed": False, "complete": False, "checks": [],
+            "unverified": ["硬件验证未执行（verify.json 缺失）"],
+            "findings": [], "repairs": [], "metrics": {}}
         html = render_report(title=f"{project.name} · hwagent",
                              verify=verify, board=board, ledger=ledger,
                              bom=[], assumptions=board.get("assumptions", []),
@@ -78,7 +82,8 @@ def cmd_fw_init(args) -> int:
     if args.spec:
         spec = load_firmware_spec(args.spec)
     else:
-        spec = derive_firmware_spec(board_doc=board, mcu_mpn=mcu_mpn)
+        spec = derive_firmware_spec(board_doc=board, mcu_mpn=mcu_mpn,
+                                    family=facts["family"])
     validate_firmware_spec(spec)
 
     try:
@@ -136,7 +141,8 @@ def cmd_fw_init(args) -> int:
 def cmd_fw_build(args) -> int:
     project = _project(args.project)
     silicon = _load_silicon(project)
-    result = build_mod.build(project, args.profile, silicon=silicon)
+    result = build_mod.build(project, args.profile, silicon=silicon,
+                             config=load_config())
     build_mod.write_report(project, result)
     ess = _read_ess(project)
     ess["build"] = result.to_dict()
@@ -182,21 +188,25 @@ def cmd_fw_migrate(args) -> int:
     target = get_target(facts.get("target") or "stm32")
     applied = apply_migration(project, plan, target, spec)
 
-    build_res = build_mod.build(project, "target", silicon=plan.new_silicon)
+    build_res = build_mod.build(project, "target", silicon=plan.new_silicon,
+                                config=load_config())
     build_mod.write_report(project, build_res)
     static_res = static_check.run_static_checks(project, "target")
     static_check.write_report(project, static_res)
     host_res = hil.run_fw_tests(project, "host")
     sim_res = hil.run_fw_tests(project, "sim")
 
+    silicon_errors = (validate_silicon(plan.new_silicon, facts)
+                      + check_dma_irq(plan.new_silicon, facts))
     checks = [
-        {"name": "silicon", "status": "pass"},
+        {"name": "silicon",
+         "status": "pass" if not silicon_errors else "fail"},
         {"name": "build", "status": build_res.status},
         {"name": "static", "status": static_res.status},
         {"name": "host_suite", "status": host_res.get("status")},
         {"name": "sim", "status": sim_res.get("status")},
     ]
-    passed = (build_res.passed and static_res.passed
+    passed = (not silicon_errors and build_res.passed and static_res.passed
               and host_res.get("passed") is True)
     complete = passed and sim_res.get("passed") is True
     ess = _read_ess(project)

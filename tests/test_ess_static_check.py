@@ -50,7 +50,7 @@ def test_zero_errors_pass_with_warnings(tmp_path):
         if "clang-tidy" in cmd[0]:
             return 0, "/p/app.c:1:1: warning: w [w]\n", ""
         if "cppcheck" in cmd[0]:
-            return 0, "/p/app.c:2:warning: w2 [w2]\n", ""
+            return 0, "", "/p/app.c:2:warning: w2 [w2]\n"
         return 0, "", ""
 
     r = run_static_checks(FakeProject(tmp_path), "target", runner=runner)
@@ -73,6 +73,41 @@ def test_one_error_fails(tmp_path):
 
     r = run_static_checks(FakeProject(tmp_path), "target", runner=runner)
     assert r.errors == 1 and not r.passed and r.status == "fail"
+
+
+def test_vendor_suppression_is_recorded(tmp_path):
+    (tmp_path / "firmware/build/target").mkdir(parents=True)
+    (tmp_path / "firmware/build/target/compile_commands.json").write_text("[]")
+    for d in ("firmware/app", "firmware/bsp", "firmware/drivers"):
+        (tmp_path / d).mkdir(parents=True)
+
+    def runner(cmd, cwd, timeout_s=300):
+        if "clang-tidy" in cmd[0]:
+            return 0, "", ""
+        if "cppcheck" in cmd[0]:
+            assert "--suppress=*:*/vendor/*" in cmd
+            return 0, "", ""
+        return 0, "", ""
+
+    r = run_static_checks(FakeProject(tmp_path), "target", runner=runner)
+    assert r.passed and r.suppressed and "vendor" in r.suppressed[0]
+
+
+def test_tool_exit_code_without_diagnostics_fails(tmp_path):
+    (tmp_path / "firmware/build/target").mkdir(parents=True)
+    (tmp_path / "firmware/build/target/compile_commands.json").write_text("[]")
+    for d in ("firmware/app", "firmware/bsp", "firmware/drivers"):
+        (tmp_path / d).mkdir(parents=True)
+
+    def runner(cmd, cwd, timeout_s=300):
+        if "clang-tidy" in cmd[0]:
+            return 2, "", ""          # crashed, no diagnostics
+        if "cppcheck" in cmd[0]:
+            return 0, "", ""
+        return 0, "", ""
+
+    r = run_static_checks(FakeProject(tmp_path), "target", runner=runner)
+    assert r.errors == 1 and not r.passed
 
 
 def test_strict_warnings_fail(tmp_path):

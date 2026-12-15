@@ -73,6 +73,7 @@ static size_t s_len;
 void app_init(void) {
   led_init();
   button_init();
+  fsm_step("init_ok");
   s_btn = s_led = s_log = hal_millis();
 }
 

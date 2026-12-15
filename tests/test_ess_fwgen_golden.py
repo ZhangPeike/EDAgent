@@ -56,6 +56,18 @@ def test_only_business_placeholders():
     assert "TODO(business)" not in c  # skeleton is complete; no business TODO required
 
 
+def test_no_dma_target_uses_polling_tx():
+    silicon = {**SILICON, "dma": []}
+    files = generate_firmware(silicon, SPEC, Stm32Target())
+    hal = files["firmware/drivers/hal_stm32f1.c"]
+    dma_h = files["firmware/bsp/dma.h"]
+    assert "#define HWAGENT_HAS_DMA 0" in dma_h
+    # DMA code is compiled out, polling TX is the active path.
+    assert "#if HWAGENT_HAS_DMA" in hal
+    assert "HAL_UART_Transmit(&huart1, s_tx" in hal
+    assert "DMA1_Channel4" in hal  # present but guarded by HWAGENT_HAS_DMA
+
+
 def test_render_is_byte_identical():
     a = generate_firmware(SILICON, SPEC, Stm32Target())
     b = generate_firmware(SILICON, SPEC, Stm32Target())

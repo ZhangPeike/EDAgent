@@ -25,6 +25,7 @@ class StaticCheckResult:
     errors: int = 0
     warnings: int = 0
     unverified: list[str] = field(default_factory=list)
+    suppressed: list[str] = field(default_factory=list)
     complete: bool = True
 
     def to_dict(self) -> dict:
@@ -32,7 +33,7 @@ class StaticCheckResult:
                 "passed": self.passed, "tools": self.tools,
                 "diagnostics": self.diagnostics, "errors": self.errors,
                 "warnings": self.warnings, "unverified": self.unverified,
-                "complete": self.complete}
+                "suppressed": self.suppressed, "complete": self.complete}
 
 
 def parse_clang_tidy(text: str) -> tuple[int, int, list[dict]]:
@@ -116,6 +117,7 @@ def run_static_checks(project, profile: str = "target", toolchain=None,
     tools: list[dict] = []
     diagnostics: list[dict] = []
     unverified: list[str] = []
+    suppressed: list[str] = []
     errors = warnings = 0
 
     clang = shutil.which("clang-tidy")
@@ -125,10 +127,15 @@ def run_static_checks(project, profile: str = "target", toolchain=None,
             cmd.append(f"--extra-arg=-I{inc}")
         cmd += sources
         rc, out, err = runner(cmd, root, timeout_s=300)
-        e, w, d = parse_clang_tidy(out or "")
+        e, w, d = parse_clang_tidy((out or "") + (err or ""))
         errors += e
         warnings += w
         diagnostics.extend(d)
+        if rc != 0 and e == 0:
+            errors += 1
+            diagnostics.append({"tool": "clang-tidy", "file": "", "line": 0,
+                                "severity": "error",
+                                "message": f"clang-tidy 退出码 {rc}，未解析到诊断"})
         tools.append({"name": "clang-tidy", "found": True, "errors": e, "warnings": w})
     else:
         tools.append({"name": "clang-tidy", "found": False})
@@ -139,12 +146,21 @@ def run_static_checks(project, profile: str = "target", toolchain=None,
         cmd = [cppcheck, f"--project={build_dir}/compile_commands.json",
                "--enable=warning,performance,portability", "--inline-suppr",
                "--error-exitcode=1", "-D__GNUC__=1",
+               "--suppress=*:*/vendor/*",
                "--template={file}:{line}:{severity}:{message}"]
+        suppressed.append("vendor/*：第三方 ST HAL/CMSIS 头在 cppcheck 下的已知误报，"
+                          "不参与生成代码门禁（clang-tidy 仍检查生成代码）")
         rc, out, err = runner(cmd, root, timeout_s=300)
-        e, w, d = parse_cppcheck(out or "")
+        # cppcheck --template writes diagnostics to stderr.
+        e, w, d = parse_cppcheck((out or "") + (err or ""))
         errors += e
         warnings += w
         diagnostics.extend(d)
+        if rc != 0 and e == 0:
+            errors += 1
+            diagnostics.append({"tool": "cppcheck", "file": "", "line": 0,
+                                "severity": "error",
+                                "message": f"cppcheck 退出码 {rc}，未解析到诊断"})
         tools.append({"name": "cppcheck", "found": True, "errors": e, "warnings": w})
     else:
         tools.append({"name": "cppcheck", "found": False})
@@ -155,7 +171,7 @@ def run_static_checks(project, profile: str = "target", toolchain=None,
     passed = not errors and not unverified
     status = "pass" if passed else ("unverified" if unverified and not errors else "fail")
     return StaticCheckResult("fw check", status, passed, tools, diagnostics,
-                             errors, warnings, unverified,
+                             errors, warnings, unverified, suppressed,
                              complete=not unverified)
 
 

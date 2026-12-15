@@ -25,6 +25,10 @@ CURRENT = {
         {"mcu_pin": "PD1", "pin_no": 6, "signal": "OSC_OUT", "mode": "AF_PP", "net": "HSE_OUT"},
         {"mcu_pin": "PC13", "pin_no": 2, "signal": "LED1", "mode": "OUTPUT_PP", "net": "LED_K"},
         {"mcu_pin": "PA0", "pin_no": 10, "signal": "BTN1", "mode": "INPUT_PULLUP", "net": "BTN1"},
+        {"mcu_pin": "NRST", "pin_no": 7, "signal": "NRST", "mode": "RESET", "net": "NRST"},
+        {"mcu_pin": "BOOT0", "pin_no": 44, "signal": "BOOT0", "mode": "INPUT_PULLDOWN", "net": "BOOT0"},
+        {"mcu_pin": "PA13", "pin_no": 34, "signal": "SWDIO", "mode": "AF_PP", "net": "SWDIO"},
+        {"mcu_pin": "PA14", "pin_no": 37, "signal": "SWCLK", "mode": "AF_PP", "net": "SWCLK"},
     ],
     "dma": [{"peripheral": "USART1_TX", "stream": "DMA1_Channel4",
              "irq": "DMA1_Channel4_IRQn", "priority": "high"}],
@@ -60,6 +64,18 @@ def test_max_policy_targets_170mhz():
     plan = plan_migration(CURRENT, "STM32G431CB", facts, _eq(),
                           {"tasks": []}, policy="max")
     assert plan.new_silicon["clock_tree"]["sysclk"]["hz"] == 170_000_000
+
+
+def test_migrated_g4_pin_numbers_are_correct():
+    facts = load_mcu_facts("STM32G431CB")
+    plan = plan_migration(CURRENT, "STM32G431CB", facts, _eq(), {"tasks": []})
+    pins = {p["signal"]: p for p in plan.new_silicon["pins"]}
+    assert (pins["BTN1"]["mcu_pin"], pins["BTN1"]["pin_no"]) == ("PA0", "8")
+    assert (pins["SWDIO"]["mcu_pin"], pins["SWDIO"]["pin_no"]) == ("PA13", "37")
+    assert (pins["SWCLK"]["mcu_pin"], pins["SWCLK"]["pin_no"]) == ("PA14", "38")
+    assert (pins["BOOT0"]["mcu_pin"], pins["BOOT0"]["pin_no"]) == ("PB8", "45")
+    assert (pins["NRST"]["mcu_pin"], pins["NRST"]["pin_no"]) == ("PG10", "7")
+    assert plan.new_silicon["provenance"]["generator"] == "hwagent fw migrate"
 
 
 def test_unsupported_items_are_visible():

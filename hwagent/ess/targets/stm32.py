@@ -103,11 +103,11 @@ class Stm32Target:
             return None
         functions = pin.get("functions") or []
         if signal == "BOOT0":
-            ok = "BOOT" in functions
+            ok = "BOOT" in functions or "BOOT0" in functions
         elif mode == "POWER":
             ok = "POWER" in functions
         elif mode == "RESET":
-            ok = "RESET" in functions
+            ok = "RESET" in functions or "NRST" in functions
         elif mode in ("OUTPUT_PP", "OUTPUT_OD", "INPUT_PULLUP",
                       "INPUT_PULLDOWN", "INPUT_FLOATING"):
             ok = "GPIO" in functions

@@ -47,7 +47,8 @@ class MigrationPlan:
                 "silicon": self.new_silicon}
 
 
-def _load_equivalence(root: Path = Path("hardware-knowledge/components/mcu_equivalence")) -> dict:
+def _load_equivalence(root: Path = Path(__file__).resolve().parents[2]
+                      / "hardware-knowledge/components/mcu_equivalence") -> dict:
     from ..knowledge import loader
     p = Path(root) / "stm32f1_to_g4.yaml"
     if not p.exists():
@@ -87,22 +88,65 @@ def plan_migration(current_silicon: dict, to_mpn: str, facts: dict,
                                  f"{nb.get('hz')}Hz", "recompute",
                                  "总线频率随 PLL/分频重算"))
 
-    # Pin remap from the verified equivalence table.
+    # Pin remap: verified equivalence table first, then a port/function lookup
+    # derived from the target MCU's own knowledge file. A pin we cannot map is
+    # reported as unsupported and left unchanged (never silently guessed).
     unsupported: list[dict] = []
     mappings = equivalence.get("mappings") or {}
+    facts_pins = facts.get("pins") or {}
+    port_to_no: dict[str, str] = {}
+    func_to_no: dict[str, str] = {}
+    power_lists: dict[str, list[str]] = {}
+    for no, p in facts_pins.items():
+        port = p.get("port")
+        if port:
+            port_to_no.setdefault(port, str(no))
+            if "POWER" in (p.get("functions") or []):
+                power_lists.setdefault(port, []).append(str(no))
+        for fn in p.get("functions") or []:
+            func_to_no.setdefault(fn, str(no))
+    power_used: dict[str, int] = {}
+
+    def _power_target(port: str) -> str | None:
+        choices = power_lists.get(port) or []
+        idx = power_used.get(port, 0)
+        if idx < len(choices):
+            power_used[port] = idx + 1
+            return choices[idx]
+        return None
+
     new_pins = []
     for pin in current_silicon.get("pins") or []:
         sig = pin.get("signal")
+        cur_port = pin.get("mcu_pin")
+        target_port = target_no = None
         m = mappings.get(sig)
         if isinstance(m, dict) and m.get("supported") and m.get("to_pin"):
-            before = f"{pin.get('mcu_pin')}/{pin.get('pin_no')}"
-            after = f"{m['to_pin']}/{m.get('to_pin_no')}"
+            target_port, target_no = m["to_pin"], str(m.get("to_pin_no"))
+        elif cur_port in power_lists:
+            target_port = cur_port
+            target_no = _power_target(cur_port)
+        elif sig == "BOOT0":
+            no = func_to_no.get("BOOT0") or func_to_no.get("BOOT")
+            if no:
+                target_port, target_no = (facts_pins[no].get("port") or "PB8"), no
+        elif sig == "NRST":
+            no = func_to_no.get("NRST") or func_to_no.get("RESET")
+            if no:
+                target_port, target_no = (facts_pins[no].get("port") or "PG10"), no
+        elif cur_port in port_to_no:
+            target_port, target_no = cur_port, port_to_no[cur_port]
+
+        if target_port and target_no:
+            before = f"{cur_port}/{pin.get('pin_no')}"
+            after = f"{target_port}/{target_no}"
             if before != after:
-                diff.append(DiffItem("pin", sig, before, after, "remap",
-                                     "等效表已验证引脚"))
-                pin = dict(pin, mcu_pin=m["to_pin"], pin_no=m.get("to_pin_no"))
-        elif sig not in ("VDD", "VSS", "NRST", "BOOT0", "OSC_IN", "OSC_OUT"):
-            unsupported.append({"item": f"引脚 {sig}", "reason": "等效表未给出已验证映射"})
+                diff.append(DiffItem("pin", sig or cur_port, before, after,
+                                     "remap", "等效表/目标 MCU 数据已验证"))
+                pin = dict(pin, mcu_pin=target_port, pin_no=target_no)
+        else:
+            unsupported.append({"item": f"引脚 {sig or cur_port}",
+                                "reason": "等效表与目标 MCU 数据均未给出已验证映射"})
         new_pins.append(pin)
     new["pins"] = new_pins
 
@@ -153,6 +197,24 @@ def plan_migration(current_silicon: dict, to_mpn: str, facts: dict,
     for u in equivalence.get("unsupported") or []:
         unsupported.append(dict(u))
 
+    # Provenance must describe the migrated contract, not the F1 original.
+    new["provenance"] = {
+        "generator": "hwagent fw migrate",
+        "created_at": __import__("datetime").datetime.now(
+            __import__("datetime").timezone.utc).isoformat(timespec="seconds"),
+        "sources": ["board.yaml", "netlist.json",
+                    f"hardware-knowledge/components/mcu/{to_mpn.lower()}.yaml",
+                    "hardware-knowledge/components/mcu_equivalence/stm32f1_to_g4.yaml",
+                    "firmware-spec.json"],
+        "evidence": "datasheet-backed",
+    }
+    if facts.get("family") == "stm32g4":
+        new.setdefault("assumptions", []).append({
+            "id": "A1",
+            "text": "G4 等待周期使用保守 FLASH_LATENCY_2，需按 RM0440 复核",
+            "impact": "仅影响 Flash 访问等待，不影响编译；实板需复核",
+            "needs_user": True})
+
     return MigrationPlan(current_silicon.get("mcu", {}).get("part", ""),
                          to_mpn, new, diff, unsupported)
 
@@ -167,6 +229,8 @@ def apply_migration(project, plan: MigrationPlan, target,
     spec["mcu"] = plan.to_mcu
     spec.setdefault("target", {})
     spec["target"]["family"] = plan.new_silicon["mcu"]["family"]
+    spec.setdefault("clock_requirements", {})
+    spec["clock_requirements"]["sysclk_hz"] = plan.new_silicon["clock_tree"]["sysclk"]["hz"]
 
     files = generate_firmware(plan.new_silicon, spec, target)
     files["silicon.yaml"] = yaml.safe_dump(plan.new_silicon, allow_unicode=True,

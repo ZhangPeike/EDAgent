@@ -9,8 +9,10 @@ import pytest
 from hwagent.cli import main
 from test_ess_case45_offline import _make_project
 
-pytestmark = pytest.mark.skipif(shutil.which("qemu-system-arm") is None,
-                                reason="qemu-system-arm 未安装")
+pytestmark = pytest.mark.skipif(
+    not (shutil.which("qemu-system-arm") and shutil.which("arm-none-eabi-gcc")
+         and shutil.which("cmake") and shutil.which("ninja")),
+    reason="qemu-system-arm / ARM 工具链未安装")
 
 
 def test_f103_sim_profile_and_run(tmp_path, capsys):

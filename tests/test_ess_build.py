@@ -77,6 +77,16 @@ def test_flash_overrun_fails(tmp_path):
     assert not r.passed and any("Flash" in e for e in r.errors)
 
 
+def test_size_failure_fails(tmp_path):
+    def runner(cmd, cwd, timeout_s=300):
+        if cmd[0] == "arm-none-eabi-size":
+            return 1, "", "no such file"
+        return 0, "", ""
+
+    r = build(FakeProject(tmp_path), "target", toolchain=_tc(), runner=runner)
+    assert not r.passed and any("size" in e for e in r.errors)
+
+
 def test_detect_toolchain_reports_missing():
     tc = detect_toolchain()
     assert set(tc) == {"arm-none-eabi-gcc", "cmake", "ninja", "arm-none-eabi-size"}

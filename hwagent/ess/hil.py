@@ -94,7 +94,9 @@ class QemuBackend:
         text = (out or "") + (err or "")
         tests, done = _parse_tests(text)
         failed = [t for t in tests if t["status"] == "fail"]
-        passed = done and not failed and bool(tests)
+        # The suite has 5 cases; a timeout after only some of them is not a
+        # pass, even if HWAGENT_SIM_DONE leaked from a previous run.
+        passed = done and not failed and len(tests) >= 5
         unverified = list(prof.get("limitations") or [])
         if not done:
             unverified.append("仿真未输出 HWAGENT_SIM_DONE（可能卡死）")

@@ -12,7 +12,7 @@ from ..errors import DesignError, SchemaError
 from .targets.base import TargetError
 from .targets.stm32 import Stm32Target
 
-MCU_ROOT = Path("hardware-knowledge/components/mcu")
+MCU_ROOT = Path(__file__).resolve().parents[2] / "hardware-knowledge/components/mcu"
 
 
 def load_mcu_facts(mpn: str, root: Path = MCU_ROOT) -> dict:

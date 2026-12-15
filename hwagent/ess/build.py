@@ -69,10 +69,19 @@ def _version(path: str) -> str | None:
 
 
 def detect_toolchain(config=None) -> dict[str, ToolStatus]:
+    overrides = {}
+    if config is not None:
+        ess = getattr(config, "ess", None) or {}
+        if isinstance(ess, dict):
+            overrides = {k: v for k, v in ess.items() if isinstance(v, str) and v}
     out: dict[str, ToolStatus] = {}
     for name in REQUIRED:
-        path = shutil.which(name)
-        out[name] = ToolStatus(name, bool(path), path, _version(path) if path else None)
+        path = overrides.get(name) or shutil.which(name)
+        if path and not Path(path).exists():
+            found = shutil.which(path)
+            path = found or path
+        out[name] = ToolStatus(name, bool(path and Path(path).exists()),
+                               path, _version(path) if path else None)
     return out
 
 
@@ -111,7 +120,8 @@ def _limits(silicon: dict, profile: str) -> tuple[int, int]:
 
 
 def build(project, profile: str = "target", toolchain=None,
-          runner=run_command, silicon: dict | None = None) -> BuildResult:
+          runner=run_command, silicon: dict | None = None,
+          config=None) -> BuildResult:
     fw = Path(project.root) / "firmware"
     build_dir = fw / "build" / profile
     cmd = ["cmake", "-S", str(fw), "-B", str(build_dir), "-G", "Ninja",
@@ -122,7 +132,7 @@ def build(project, profile: str = "target", toolchain=None,
     if profile == "sim":
         cmd.append("-DHWAGENT_SIM=ON")
 
-    tc = toolchain if toolchain is not None else detect_toolchain()
+    tc = toolchain if toolchain is not None else detect_toolchain(config)
     tc_dict = {k: v.to_dict() for k, v in tc.items()}
     missing = [k for k, v in tc.items() if not v.found]
     if missing:
@@ -130,6 +140,15 @@ def build(project, profile: str = "target", toolchain=None,
             command="fw build", profile=profile, status="unverified",
             passed=False, toolchain=tc_dict,
             unverified=[f"未构建（缺少 {'/'.join(missing)}）"], complete=False)
+
+    if profile == "sim" and silicon:
+        q = (silicon.get("sim_profiles") or {}).get("qemu") or {}
+        if q.get("available") is False:
+            return BuildResult(
+                command="fw build", profile=profile, status="unverified",
+                passed=False, toolchain=tc_dict,
+                unverified=[f"未构建（{q.get('reason') or '目标无仿真 profile'}）"],
+                complete=False)
 
     checks: list[dict] = []
     errors: list[str] = []
@@ -153,6 +172,8 @@ def build(project, profile: str = "target", toolchain=None,
     elf = build_dir / "firmware.elf"
     rc, out, err = runner(["arm-none-eabi-size", str(elf)], project.root)
     size = _parse_size(out or "")
+    if rc != 0 or not size:
+        errors.append(f"arm-none-eabi-size 无法解析 ({rc}): {(err or out)[-200:]}")
     artifacts = {"elf": str(elf), "map": str(build_dir / "firmware.map"),
                  "size": size}
     if silicon:

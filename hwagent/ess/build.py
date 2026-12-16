@@ -122,7 +122,8 @@ def _limits(silicon: dict, profile: str) -> tuple[int, int]:
 def build(project, profile: str = "target", toolchain=None,
           runner=run_command, silicon: dict | None = None,
           config=None) -> BuildResult:
-    fw = Path(project.root) / "firmware"
+    root = Path(project.root).resolve()
+    fw = root / "firmware"
     build_dir = fw / "build" / profile
     cmd = ["cmake", "-S", str(fw), "-B", str(build_dir), "-G", "Ninja",
            "-DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake",
@@ -152,7 +153,7 @@ def build(project, profile: str = "target", toolchain=None,
 
     checks: list[dict] = []
     errors: list[str] = []
-    rc, out, err = runner(cmd, project.root)
+    rc, out, err = runner(cmd, root)
     checks.append({"name": "configure", "status": "pass" if rc == 0 else "fail",
                    "details": [] if rc == 0 else [err[-400:]]})
     if rc != 0:
@@ -160,7 +161,7 @@ def build(project, profile: str = "target", toolchain=None,
         return BuildResult("fw build", profile, "fail", False, tc_dict,
                            checks=checks, errors=errors, complete=False)
 
-    rc, out, err = runner(["cmake", "--build", str(build_dir)], project.root)
+    rc, out, err = runner(["cmake", "--build", str(build_dir)], root)
     detail = (err or out or "")[-600:]
     checks.append({"name": "compile", "status": "pass" if rc == 0 else "fail",
                    "details": [] if rc == 0 else [detail]})
@@ -170,7 +171,7 @@ def build(project, profile: str = "target", toolchain=None,
                            checks=checks, errors=errors, complete=False)
 
     elf = build_dir / "firmware.elf"
-    rc, out, err = runner(["arm-none-eabi-size", str(elf)], project.root)
+    rc, out, err = runner(["arm-none-eabi-size", str(elf)], root)
     size = _parse_size(out or "")
     if rc != 0 or not size:
         errors.append(f"arm-none-eabi-size 无法解析 ({rc}): {(err or out)[-200:]}")

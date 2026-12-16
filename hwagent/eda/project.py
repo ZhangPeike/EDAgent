@@ -145,7 +145,7 @@ def _safe_cleanup(src: Path, roots: list[str], slug: str,
 
 
 def scaffold(adapter, project_root: str | Path, name: str) -> EdaProject:
-    root = Path(project_root)
+    root = Path(project_root).resolve()
     target = root / "project.eprj3"
     if target.exists():
         raise EdaError(f"{target} 已存在")

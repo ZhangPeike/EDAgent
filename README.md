@@ -64,9 +64,9 @@ hwagent fw migrate projects/mcu1 --to STM32G431CB
 `qemu-system-arm`（仿真，可选）。ST HAL/CMSIS 已按固定 commit 存入 `vendor/`（BSD-3 /
 Apache-2.0），离线可构建。
 
-> 案例④ 的 `hwagent new` 需要 STM32 MCU/晶振/20pF 的**在线库实测料号**入库。在嘉立创EDA
-> GUI 关闭后运行 `hwagent parts --live "STM32F103C8T6" --package LQFP-48 --json` 等即可补齐；
-> 未入库时该步会明确报“未知器件键”，不会用占位 LCSC 伪造。
+> 案例④ 的 STM32 MCU/晶振/20pF 料号已由嘉立创EDA 在线库实测入库
+> （`STM32F103C8T6` = C8734、`STM32G431CBT6` = C529355、8MHz 3225 晶振 = C9900005188、
+> 20pF C0G 0805 = C326845）；未实测的料号绝不会用占位 LCSC 伪造。
 
 **ESS 诚实边界**：生成固件是骨架 + 示例业务逻辑，非量产；STM32 目标使用 ST HAL/CMSIS
 （非完整 CubeMX 工程）；实时性以实板测量为准，不承诺安全认证；工具链/仿真器缺失时

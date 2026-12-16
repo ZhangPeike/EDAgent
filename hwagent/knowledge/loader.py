@@ -24,6 +24,7 @@ ALL_EVIDENCE = EXECUTABLE_EVIDENCE | {"inferred", "proposed"}
 KNOWLEDGE_KINDS = {
     "board-record", "circuit-record", "component-record",
     "standard-record", "template-record", "knowledge",
+    "stackup", "verification-record",
 }
 
 KIND_TO_SCHEMA = {
@@ -41,6 +42,8 @@ KIND_TO_SCHEMA = {
     "proposal": "proposal",
     "silicon": "silicon",
     "firmware-spec": "firmware-spec",
+    "stackup": "stackup",
+    "verification-record": "verification-record",
 }
 
 _SCHEMA_CACHE: dict[str, dict] = {}
@@ -67,6 +70,10 @@ def detect_kind(doc: dict, path: str | Path = "") -> str | None:
         return "spec"
     if "constraints" in doc:
         return "ledger"
+    if "stackup" in doc:
+        return "stackup"
+    if "verification" in doc and "board" in doc:
+        return "verification-record"
     if "board" in doc:
         return "board-model" if isinstance(doc.get("board"), dict) else "board-record"
     if "circuit" in doc:

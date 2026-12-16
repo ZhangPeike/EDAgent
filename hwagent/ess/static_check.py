@@ -105,7 +105,7 @@ def run_static_checks(project, profile: str = "target", toolchain=None,
     if runner is None:
         from .build import run_command
         runner = run_command
-    root = Path(project.root)
+    root = Path(project.root).resolve()
     build_dir = root / "firmware" / "build" / profile
     if not (build_dir / "compile_commands.json").exists():
         return StaticCheckResult(

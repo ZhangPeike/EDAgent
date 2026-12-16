@@ -65,8 +65,8 @@ def test_lqfp_and_crystal_sizes():
 def test_fine_pitch_profile_for_lqfp():
     board = _board_15()
     prof = _routing_profile(board)
-    assert prof["step"] == 5
-    assert prof["max_route_half"] == 6.0
+    # 0.5 mm pitch: editor-first, so the own grid router is skipped.
+    assert prof["fine_pitch"] is True
 
 
 def test_default_profile_for_non_lqfp():

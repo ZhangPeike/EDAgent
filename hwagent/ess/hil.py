@@ -74,7 +74,7 @@ class QemuBackend:
             return TestRunResult(
                 self.name, "unverified", False, machine=prof,
                 unverified=[prof.get("reason") or "仿真不可用"], complete=False)
-        elf = Path(project.root) / "firmware" / "build" / "sim" / "firmware.elf"
+        elf = Path(project.root).resolve() / "firmware" / "build" / "sim" / "firmware.elf"
         if not elf.exists():
             return TestRunResult(
                 self.name, "unverified", False, machine=prof,
@@ -85,7 +85,7 @@ class QemuBackend:
                "-semihosting-config", "enable=on,target=native",
                "-kernel", str(elf)]
         try:
-            rc, out, err = runner(cmd, project.root, timeout_s=timeout_s)
+            rc, out, err = runner(cmd, Path(project.root).resolve(), timeout_s=timeout_s)
         except Exception as e:  # noqa: BLE001 - timeout or exec failure
             return TestRunResult(self.name, "fail", False, machine=prof,
                                  unverified=list(prof.get("limitations") or []),
@@ -124,17 +124,17 @@ class HostBackend:
         if not self.available():
             return TestRunResult(self.name, "unverified", False,
                                  unverified=["未测试（缺少 gcc）"], complete=False)
-        fw = Path(project.root) / "firmware"
+        fw = Path(project.root).resolve() / "firmware"
         build_dir = fw / "build" / "host"
         cfg = runner(["cmake", "-S", str(fw), "-B", str(build_dir), "-G", "Ninja",
                       "-DCMAKE_TOOLCHAIN_FILE=cmake/host-gcc.cmake",
                       f"-DHWAGENT_VENDOR_DIR={_repo_root()}"],
-                     project.root, timeout_s=120)
+                     Path(project.root).resolve(), timeout_s=120)
         if cfg[0] != 0:
             return TestRunResult(self.name, "fail", False,
                                  output_tail=cfg[2][-400:], complete=False)
         bld = runner(["cmake", "--build", str(build_dir), "--target", "fw_tests_host"],
-                     project.root, timeout_s=180)
+                     Path(project.root).resolve(), timeout_s=180)
         if bld[0] != 0:
             return TestRunResult(self.name, "fail", False,
                                  output_tail=bld[2][-400:], complete=False)
@@ -145,7 +145,7 @@ class HostBackend:
             return TestRunResult(self.name, "fail", False,
                                  output_tail="缺少 fw_tests_host 可执行文件",
                                  complete=False)
-        rc, out, err = runner([str(exe)], project.root, timeout_s=timeout_s)
+        rc, out, err = runner([str(exe)], Path(project.root).resolve(), timeout_s=timeout_s)
         tests, done = _parse_tests(out or "")
         failed = [t for t in tests if t["status"] == "fail"]
         passed = rc == 0 and not failed and bool(tests)

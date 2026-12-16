@@ -8,7 +8,7 @@ from pathlib import Path
 from ..eda.base import EdaError
 from .emit import (emit_editor_autoroute_js, emit_place_js, emit_routes_js,
                    pad_geometry, pad_shape_type)
-from .router import PadInfo, route
+from .router import PadInfo, RouteResult, route
 
 _COMPONENT_RECORD = re.compile(r'"type"\s*:\s*"COMPONENT"')
 
@@ -283,7 +283,9 @@ def _routing_profile(board_doc: dict) -> dict:
     for inst in (board_doc.get("instances") or {}).values():
         pkg = str(inst.get("package") or "").upper()
         if pkg.startswith("LQFP") or pkg.startswith("QFP"):
-            return {"step": 5, "clearance": 6.0, "max_route_half": 6.0}
+            # 0.5 mm pitch: the grid A* is pathologically slow and the editor
+            # autorouter is the effective tool, so go editor-first and record it.
+            return {"step": 10, "clearance": 6.0, "fine_pitch": True}
     return {"step": 10, "clearance": 6.0}
 
 
@@ -292,14 +294,18 @@ def route_and_emit(adapter, eda, board_doc: dict, pads: list[dict],
     pinfos = [PadInfo(p["ref"], p["pin"], p["x"], p["y"], p["w"], p["h"],
                       p["net"], p.get("layer", 1)) for p in pads]
     prof = _routing_profile(board_doc)
-    result = route(board_doc, pinfos, _net_members(netlist),
-                   step=prof["step"], clearance=prof["clearance"],
-                   max_route_half=prof.get("max_route_half", 16.0))
+    if prof.get("fine_pitch"):
+        # Editor-first for 0.5 mm pitch (see _routing_profile).
+        result = RouteResult()
+    else:
+        result = route(board_doc, pinfos, _net_members(netlist),
+                       step=prof["step"], clearance=prof["clearance"],
+                       max_route_half=prof.get("max_route_half", 16.0))
     own_tracks = len(result.tracks)
     own_vias = len(result.vias)
     rats: list[str] = []
     used_fallback = False
-    if result.unrouted and allow_editor_fallback:
+    if (result.unrouted or prof.get("fine_pitch")) and allow_editor_fallback:
         keepouts = _usb_keepouts(board_doc, pads) + _usb_gap_keepouts(
             board_doc, pads)
         out = adapter.invoke(

@@ -31,7 +31,7 @@ def test_rules_json(capsys):
     rc = cli.main(["rules", "--rules", str(RULES), "--json"])
     assert rc == 0
     d = json.loads(capsys.readouterr().out)
-    assert d["count"] == 25
+    assert d["count"] == 34
 
 
 def test_validate_knowledge_json(capsys):

@@ -1,0 +1,25 @@
+# 4 层 FR-4 叠层参考（50R 单端 / 100R 差分）——叠层约束工件
+schema_version: 1
+kind: stackup
+name: fr4_4layer_50r
+status: verified
+source:
+  doc: "protoexpress 叠层设计指南；Analog Devices MT-094（IPC-2141A）"
+  locator: "https://www.protoexpress.com/blog/how-to-design-high-power-pcb-stack-up/"
+  evidence: application-note-backed
+
+stackup:
+  layer_count: 4
+  layers:
+    - {layer: 1, type: signal, material: FR-4, thickness_mm: 0.035, reference_plane: GND, copper_mm: 0.035}
+    - {layer: 2, type: plane, material: FR-4, thickness_mm: 0.2, reference_plane: GND, copper_mm: 0.035}
+    - {layer: 3, type: plane, material: FR-4, thickness_mm: 0.2, reference_plane: +3V3, copper_mm: 0.035}
+    - {layer: 4, type: signal, material: FR-4, thickness_mm: 0.035, reference_plane: +3V3, copper_mm: 0.035}
+  impedance_targets:
+    - {net_class: se50, z0_ohm: 50, tol_pct: 10, topology: microstrip}
+    - {net_class: diff100, z0_ohm: 100, tol_pct: 10, topology: microstrip}
+
+notes:
+  - "外层微带、内层带状线；信号层紧贴参考平面，电源/地平面紧耦合以降低回路电感。"
+  - "介厚公差典型 ±10–15%，改变介厚需调整线宽以维持目标阻抗（需与板厂确认）。"
+  - "偶数层对称、铜厚跨层镜像，SMT 翘曲按 IPC-6012 ≤0.75%。"

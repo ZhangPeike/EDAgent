@@ -7,7 +7,7 @@ from hwagent.knowledge import loader
 
 def test_load_all_rules():
     rules = loader.load_rules([str(RULES)])
-    assert len(rules) == 25
+    assert len(rules) == 34
 
 
 def test_unknown_op_rejected():

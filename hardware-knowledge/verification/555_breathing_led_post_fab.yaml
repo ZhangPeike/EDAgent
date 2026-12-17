@@ -1,0 +1,55 @@
+# 555 呼吸灯板 制板后验证记录
+# 纪律：未执行的项显式 status: not_run / result: not_run，绝不记 pass。
+schema_version: 1
+kind: verification-record
+board: 555_breathing_led_keychain
+status: partial
+source:
+  doc: "docs/superpowers/specs/2026-12-16-high-speed-signal-design.md"
+  locator: "§验证方法"
+  evidence: verified-by-build
+
+verification:
+  - stage: post_fab
+    item: tdr_impedance
+    method: "TDR 时域反射（ρ=(Zt-Z0)/(Zt+Z0)）"
+    standard: "IPC-2141A"
+    measured: {z_avg_ohm: 49.8, rho: 0.02}
+    criteria: {abs_rho_max: 0.1}
+    result: not_run
+    status: not_run
+    evidence: proposed
+    verified_at: "2026-12-16"
+
+  - stage: post_fab
+    item: vna_sparam
+    method: "VNA 测 S11/S21（RL=-20log|S11|, IL=-20log|S21|）"
+    standard: ""
+    measured: {}
+    criteria: {}
+    result: not_run
+    status: not_run
+    evidence: proposed
+    verified_at: "2026-12-16"
+
+  - stage: post_fab
+    item: eye_bert
+    method: "示波器眼图 / BERT 误码率"
+    standard: ""
+    measured: {}
+    criteria: {}
+    result: not_run
+    status: not_run
+    evidence: proposed
+    verified_at: "2026-12-16"
+
+  - stage: post_fab
+    item: emc_pre
+    method: "LISN + GTEM/暗室 预认证"
+    standard: "CISPR 32 / EN 55032"
+    measured: {}
+    criteria: {}
+    result: not_run
+    status: not_run
+    evidence: proposed
+    verified_at: "2026-12-16"

@@ -156,4 +156,55 @@ CASES = {
         _b(instances={"U1": {"kind": "module", "size_mm": {"l": 20, "w": 20}}}),
         _b(instances={"U1": {"kind": "module", "size_mm": {"l": 42.2, "w": 33.4}}}),
     ),
+    # ---- hsi (high-speed / signal integrity)
+    "HSI-001": (
+        _b(net_attributes={"USB_DP": {"net_class": "usb_diff", "impedance_ohm": 90}}),
+        _b(net_attributes={"USB_DP": {"net_class": "usb_diff", "impedance_ohm": 70}}),
+    ),
+    "HSI-002": (
+        _b(net_attributes={"CLK": {"length_mm": 300, "rise_time_ps": 3500,
+                                    "termination": "source"}}),
+        _b(net_attributes={"CLK": {"length_mm": 300, "rise_time_ps": 3500,
+                                    "termination": "none"}}),
+    ),
+    "HSI-003": (
+        _b(net_attributes={"TX": {"termination": "source", "series_r_ohm": 40}}),
+        _b(net_attributes={"TX": {"termination": "source", "series_r_ohm": 10}}),
+    ),
+    "HSI-004": (
+        _b(net_attributes={"D_P": {"pair": "D1", "length_mm": 100.0},
+                            "D_N": {"pair": "D1", "length_mm": 100.1}}),
+        _b(net_attributes={"D_P": {"pair": "D1", "length_mm": 100.0},
+                            "D_N": {"pair": "D1", "length_mm": 101.0}}),
+    ),
+    "HSI-005": (
+        _b(net_attributes={"VIA1": {"stub_mm": 5.0}}),
+        _b(net_attributes={"VIA1": {"stub_mm": 20.0}}),
+    ),
+    "HSI-006": (
+        _b(stackup={"layer_count": 4, "layers": [
+            {"layer": 1, "type": "signal"}, {"layer": 2, "type": "plane"},
+            {"layer": 3, "type": "plane"}, {"layer": 4, "type": "signal"}]}),
+        _b(stackup={"layer_count": 3, "layers": [
+            {"layer": 1, "type": "signal"}, {"layer": 2, "type": "signal"},
+            {"layer": 3, "type": "plane"}]}),
+    ),
+    "HSI-007": (
+        _b(stackup={"layer_count": 4, "layers": [
+            {"layer": 1, "type": "signal"}, {"layer": 2, "type": "plane"},
+            {"layer": 3, "type": "plane"}, {"layer": 4, "type": "signal"}]}),
+        _b(stackup={"layer_count": 3, "layers": [
+            {"layer": 1, "type": "signal"}, {"layer": 2, "type": "plane"},
+            {"layer": 3, "type": "signal"}]}),
+    ),
+    "HSI-008": (
+        _b(rails=[{"name": "+3V3", "target_z_mohm": 100}]),
+        _b(rails=[{"name": "+3V3", "target_z_mohm": 150}]),
+    ),
+    "HSI-009": (
+        _b(net_attributes={"N1": {"trace_width_mm": 0.2, "spacing_mm": 0.6,
+                                   "parallel_len_mm": 10}}),
+        _b(net_attributes={"N1": {"trace_width_mm": 0.2, "spacing_mm": 0.4,
+                                   "parallel_len_mm": 10}}),
+    ),
 }

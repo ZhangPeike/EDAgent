@@ -40,6 +40,21 @@ class BoardModel:
     def rails(self) -> list:
         return (self.supply.get("rails") or [])
 
+    @property
+    def net_attributes(self) -> dict:
+        """Per-net high-speed attributes (optional; absent => not analysed).
+
+        Shape: {net: {net_class, pair, impedance_ohm, length_mm,
+        intra_pair_skew_mm, stub_mm, reference_plane, termination,
+        series_r_ohm, fmax_hz, rise_time_ps, ...}}
+        """
+        return self.doc.get("net_attributes", {}) or {}
+
+    @property
+    def stackup(self) -> dict:
+        """Optional PCB stackup description (layer_count, layers[], impedance_targets[])."""
+        return self.doc.get("stackup", {}) or {}
+
     # queries -------------------------------------------------------------
     def inst(self, ref: str) -> dict:
         return self.instances.get(ref, {}) or {}

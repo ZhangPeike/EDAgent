@@ -1,0 +1,94 @@
+# 高速信号 / SI / EMC 参考线索（guidelines）
+#
+# ⚠ 纪律：本文件所有条目 evidence 均为 inferred / proposed，
+#   verification_status 均为 proposed —— 不可执行，只作设计参考与待办线索。
+#   晋级为可执行规则必须：抓到原文/标准 + calc 确定性复算 + 单测，
+#   然后移入 hardware-knowledge/interfaces/hsi/rules.yaml。
+#
+# 本文件是合法的 kind: knowledge 工件（可通过 validate），但所有条目均为
+# inferred/proposed，不进入 interfaces/ 可执行规则集。
+schema_version: 1
+kind: knowledge
+title: 高速信号 / SI / EMC 参考线索（未验证）
+source:
+  doc: "docs/superpowers/specs/2026-12-16-high-speed-signal-design.md"
+  locator: "§参考线索"
+  evidence: proposed
+
+standard:
+  id: si_emc_guidelines
+  title: 高速信号 / SI / EMC 参考线索
+  evidence: proposed
+
+guidelines:
+  - id: G-SI-001
+    topic: 差分对换层加回流地过孔
+    statement: "差分对换层时，在过孔旁提供同网络地过孔，保持回流路径连续。"
+    evidence: inferred
+    verification_status: proposed
+    source: {doc: "protoexpress SI 指南", locator: "https://www.protoexpress.com/blog/signal-integrity-issues-in-pcb/"}
+    gap: "未获取地过孔间距/数量的权威数值"
+
+  - id: G-SI-002
+    topic: 叠层介质公差需与板厂确认
+    statement: "介厚公差典型 ±10–15%，会同时影响阻抗与耐压，改介厚需调整线宽。"
+    evidence: inferred
+    verification_status: proposed
+    source: {doc: "protoexpress 叠层指南", locator: "https://www.protoexpress.com/blog/how-to-design-high-power-pcb-stack-up/"}
+    gap: "具体板厂能力数值未获取"
+
+  - id: G-SI-003
+    topic: 高速材料选型
+    statement: "FR-4 εr 3.9–4.7、Df 0.02–0.03；RO4003C Df 0.0027；高频趋肤效应显著（铜 100MHz 6.52µm）。"
+    evidence: inferred
+    verification_status: proposed
+    source: {doc: "Wikipedia FR-4 / Skin effect；Rogers RO4000", locator: "https://en.wikipedia.org/wiki/FR-4"}
+    gap: "低损耗/超低损耗 Df 分档阈值未获取"
+
+  - id: G-SI-004
+    topic: 5W / 2W 串扰间距
+    statement: "3W 已进可执行规则；5W/2W 等其它间距规则本次未抓到权威来源。"
+    evidence: proposed
+    verification_status: proposed
+    source: {doc: "待补", locator: ""}
+    gap: "未获取"
+
+  - id: G-SI-005
+    topic: 过孔残桩 ≤ λ/20 与背钻
+    statement: "残桩应小于谐振频率的 1/20 波长；高速时背钻或盲埋孔。microvia 厚径比 0.8:1。"
+    evidence: inferred
+    verification_status: proposed
+    source: {doc: "protoexpress AI 服务器指南；Wikipedia Via/Stub", locator: "https://www.protoexpress.com/blog/how-to-design-pcbs-for-data-centers-and-ai-servers/"}
+    gap: "过孔寄生 L/C 量级未获取"
+
+  - id: G-SI-006
+    topic: 等长容差（mil 级）
+    statement: "具体等长容差（如 ±5mil）本次未抓到权威来源，只确认 ΔL=Δt/v 与 1ps≈0.15mm。"
+    evidence: proposed
+    verification_status: proposed
+    source: {doc: "待补（JEDEC/PCI-SIG/USB-IF）", locator: ""}
+    gap: "未获取"
+
+  - id: G-SI-007
+    topic: 回波损耗 / 插入损耗 / 眼图 / EMC 门限
+    statement: "公式确定（RL=-20log|S11|、IL=-20log|S21|），但具体门限数值本次未抓到。"
+    evidence: proposed
+    verification_status: proposed
+    source: {doc: "待补", locator: ""}
+    gap: "未获取"
+
+  - id: G-EMC-001
+    topic: 减小环路面积 / 屏蔽 / 共模抑制
+    statement: "避免环流天线结构、保持连续回流、屏蔽与共模抑制；远场辐射单端随频率线性、差分随频率平方。"
+    evidence: inferred
+    verification_status: proposed
+    source: {doc: "Wikipedia EMC / Signal integrity", locator: "https://en.wikipedia.org/wiki/Electromagnetic_compatibility"}
+    gap: "屏蔽效能 dB 数值未获取"
+
+  - id: G-EMC-002
+    topic: ESD 防护
+    statement: "ESD 器件布局与布线本次未抓到权威来源。"
+    evidence: proposed
+    verification_status: proposed
+    source: {doc: "待补", locator: ""}
+    gap: "未获取"

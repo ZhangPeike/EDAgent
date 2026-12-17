@@ -452,6 +452,194 @@ def op_mechanical_fit(board, params):
     return viol
 
 
+# ------------------------------------------------------- high-speed (SI) ops
+# Each op reads optional ``net_attributes`` / ``stackup`` fields and returns []
+# when the board carries no such data (not-applicable == pass, zero regression).
+
+def _net_attr(board, net, key, default=None):
+    return (board.net_attributes.get(net) or {}).get(key, default)
+
+
+def op_impedance_target(board, params):
+    """Check declared impedance against the net class target and tolerance."""
+    classes = params.get("net_classes") or {}
+    if not classes:
+        return []
+    viol = []
+    for net, attrs in board.net_attributes.items():
+        cls = attrs.get("net_class")
+        if cls not in classes:
+            continue
+        spec = classes[cls]
+        z0 = spec.get("z0_ohm")
+        tol = float(spec.get("tol_pct", 10)) / 100.0
+        z = attrs.get("impedance_ohm")
+        if z0 is None or z is None:
+            continue
+        z, z0 = float(z), float(z0)
+        if abs(z - z0) / z0 > tol:
+            viol.append(finding(net, expected={"z0_ohm": z0, "tol_pct": tol * 100},
+                                measured={"z_ohm": z, "net_class": cls},
+                                explanation=f"阻抗偏离 {cls} 目标"))
+    return viol
+
+
+def op_transmission_line_termination(board, params):
+    """Flag nets long/fast enough to need a transmission-line termination."""
+    er = float(params.get("er", 4.0))
+    topology = params.get("topology", "microstrip")
+    w, h = params.get("trace_width_mm"), params.get("dielectric_height_mm")
+    viol = []
+    for net, attrs in board.net_attributes.items():
+        length = attrs.get("length_mm")
+        tr = attrs.get("rise_time_ps")
+        fmax = attrs.get("fmax_hz")
+        if length is None:
+            continue
+        if tr is None and fmax:
+            tr = 1e12 / float(fmax) * 0.35  # tr = 0.35/fmax
+        if tr is None:
+            continue
+        if attrs.get("termination") not in (None, "none"):
+            continue
+        if calc.needs_termination(float(length), float(tr), er, topology, w, h):
+            viol.append(finding(net, expected={"termination": "source|end|thevenin"},
+                                measured={"length_mm": length, "rise_time_ps": tr},
+                                explanation="延时 >= 上升时间一半，需端接"))
+    return viol
+
+
+def op_source_series_termination(board, params):
+    """Check a series source resistor against R = Z0 - Rdriver."""
+    z0 = float(params.get("z0_ohm", 50))
+    r_driver = float(params.get("r_driver_ohm", 10))
+    tol = float(params.get("tol_pct", 20)) / 100.0
+    expect = calc.source_series_r(z0, r_driver)
+    viol = []
+    for net, attrs in board.net_attributes.items():
+        if attrs.get("termination") != "source":
+            continue
+        r = attrs.get("series_r_ohm")
+        if r is None:
+            continue
+        if abs(float(r) - expect) / expect > tol:
+            viol.append(finding(net, expected={"series_r_ohm": round(expect, 1)},
+                                measured={"series_r_ohm": r},
+                                explanation="源端串联端接电阻不匹配 Z0-Rdriver"))
+    return viol
+
+
+def op_intra_pair_skew(board, params):
+    """Check intra-pair skew (length delta within one differential pair)."""
+    max_mm = float(params.get("max_skew_mm", 0.15))
+    pairs: dict[str, list[float]] = {}
+    for net, attrs in board.net_attributes.items():
+        pair = attrs.get("pair")
+        length = attrs.get("length_mm")
+        if pair is None or length is None:
+            continue
+        pairs.setdefault(str(pair), []).append(float(length))
+    viol = []
+    for pair, lengths in pairs.items():
+        if len(lengths) < 2:
+            continue
+        skew = max(lengths) - min(lengths)
+        if skew > max_mm:
+            viol.append(finding(pair, expected={"max_skew_mm": max_mm},
+                                measured={"skew_mm": round(skew, 3)},
+                                explanation="差分对内等长超差"))
+    return viol
+
+
+def op_stub_length(board, params):
+    """Flag via/branch stubs longer than the allowed length."""
+    max_mm = float(params.get("max_stub_mm", 12.7))  # 0.5 inch
+    viol = []
+    for net, attrs in board.net_attributes.items():
+        stub = attrs.get("stub_mm")
+        if stub is None:
+            continue
+        if float(stub) > max_mm:
+            viol.append(finding(net, expected={"max_stub_mm": max_mm},
+                                measured={"stub_mm": stub},
+                                explanation="过孔/分支桩线过长"))
+    return viol
+
+
+def op_stackup_reference_plane(board, params):
+    """Every signal layer must have an adjacent reference plane."""
+    require = params.get("require_adjacent", True)
+    if not require:
+        return []
+    stackup = board.stackup or {}
+    layers = stackup.get("layers") or []
+    viol = []
+    for i, layer in enumerate(layers):
+        if layer.get("type") != "signal":
+            continue
+        prev_plane = i > 0 and layers[i - 1].get("type") == "plane"
+        next_plane = i < len(layers) - 1 and layers[i + 1].get("type") == "plane"
+        if not (prev_plane or next_plane):
+            viol.append(finding(str(layer.get("layer", i)),
+                                expected={"adjacent_plane": True},
+                                measured={"prev_plane": prev_plane, "next_plane": next_plane},
+                                explanation="信号层缺少相邻参考平面"))
+    return viol
+
+
+def op_stackup_symmetric(board, params):
+    """Prefer an even layer count with mirrored copper weight."""
+    even = params.get("even_layers", True)
+    stackup = board.stackup or {}
+    count = stackup.get("layer_count")
+    layers = stackup.get("layers") or []
+    if count is None and layers:
+        count = len(layers)
+    viol = []
+    if even and count is not None and int(count) % 2 != 0:
+        viol.append(finding("stackup", expected={"even_layers": True},
+                            measured={"layer_count": count},
+                            explanation="奇数层叠层，易翘曲"))
+    return viol
+
+
+def op_pd_target_impedance(board, params):
+    """Check the PDN target impedance Z = dV/dI for each rail."""
+    dv = float(params.get("delta_v", 0.05))
+    di = float(params.get("delta_i", 0.5))
+    if di <= 0:
+        return []
+    limit_mohm = dv / di * 1000.0
+    viol = []
+    for rail in board.rails:
+        target = rail.get("target_z_mohm")
+        if target is None:
+            continue
+        if float(target) > limit_mohm:
+            viol.append(finding(rail.get("name", "rail"),
+                                expected={"target_z_mohm": round(limit_mohm, 2)},
+                                measured={"target_z_mohm": target},
+                                explanation="PDN 目标阻抗超标 (Z = dV/dI)"))
+    return viol
+
+
+def op_crosstalk_spacing(board, params):
+    """3W rule: parallel runs must be spaced at least 3x trace width."""
+    multiple = float(params.get("multiple", 3.0))
+    viol = []
+    for net, attrs in board.net_attributes.items():
+        spacing = attrs.get("spacing_mm")
+        w = attrs.get("trace_width_mm")
+        parallel = attrs.get("parallel_len_mm")
+        if spacing is None or w is None or parallel is None:
+            continue
+        if float(spacing) < multiple * float(w) - 1e-9:
+            viol.append(finding(net, expected={"min_spacing_mm": round(multiple * float(w), 3)},
+                                measured={"spacing_mm": spacing, "trace_width_mm": w},
+                                explanation="平行走线间距不足 3W"))
+    return viol
+
+
 OP_REGISTRY = {
     "decoupling_present": op_decoupling_present,
     "bulk_present": op_bulk_present,
@@ -472,6 +660,15 @@ OP_REGISTRY = {
     "spi_independence": op_spi_independence,
     "spi_power_domain": op_spi_power_domain,
     "mechanical_fit": op_mechanical_fit,
+    "impedance_target": op_impedance_target,
+    "transmission_line_termination": op_transmission_line_termination,
+    "source_series_termination": op_source_series_termination,
+    "intra_pair_skew": op_intra_pair_skew,
+    "stub_length": op_stub_length,
+    "stackup_reference_plane": op_stackup_reference_plane,
+    "stackup_symmetric": op_stackup_symmetric,
+    "pd_target_impedance": op_pd_target_impedance,
+    "crosstalk_spacing": op_crosstalk_spacing,
 }
 
 

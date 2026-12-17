@@ -1,0 +1,140 @@
+# 高速信号（SI/EMC）规则组（interface-check）
+# 证据来源：Analog Devices MT-094/MT-097、IPC-2141A、protoexpress(Sierra Circuits)、
+#           Wikipedia（Signal integrity / Crosstalk / Power integrity 等）。
+# 所有数值均来自上述来源；未抓到权威数值的条目（等长 mil 容差、5W/2W、过孔 L/C、
+# 回波损耗/眼图/EMC 门限）一律不进本文件，只进 hardware-knowledge/guidelines/si_emc.yaml。
+schema_version: 1
+kind: rule-set
+rules:
+  - id: HSI-001
+    group: hsi
+    title: 单端 50R / 差分 100R 阻抗目标
+    applies_to: [net]
+    severity: error
+    source:
+      doc: "Signal integrity 通用设计惯例；IPC-2141A；Analog Devices MT-094"
+      locator: "https://en.wikipedia.org/wiki/Signal_integrity"
+    evidence: application-note-backed
+    verification_status: tested
+    check:
+      op: impedance_target
+      params:
+        net_classes:
+          se50: {z0_ohm: 50, tol_pct: 10}
+          diff100: {z0_ohm: 100, tol_pct: 10}
+          usb_diff: {z0_ohm: 90, tol_pct: 15}
+          hdmi_diff: {z0_ohm: 95, tol_pct: 15}
+          pcie_diff: {z0_ohm: 85, tol_pct: 15}
+          dp_diff: {z0_ohm: 100, tol_pct: 20}
+
+  - id: HSI-002
+    group: hsi
+    title: 延时 >= 上升时间一半的走线需端接
+    applies_to: [net]
+    severity: error
+    source:
+      doc: "Analog Devices MT-094：单向传播延时 >= 上升时间一半即需端接"
+      locator: "https://www.analog.com/media/en/training-seminars/tutorials/MT-094.pdf"
+    evidence: application-note-backed
+    verification_status: tested
+    check:
+      op: transmission_line_termination
+      params: {er: 4.0, topology: microstrip}
+
+  - id: HSI-003
+    group: hsi
+    title: 源端串联端接电阻 = Z0 - Rdriver
+    applies_to: [net]
+    severity: warning
+    source:
+      doc: "Analog Devices MT-097：源端串联端接 R = Z0 - Rdriver"
+      locator: "https://www.analog.com/media/en/training-seminars/tutorials/MT-097.pdf"
+    evidence: application-note-backed
+    verification_status: tested
+    check:
+      op: source_series_termination
+      params: {z0_ohm: 50, r_driver_ohm: 10, tol_pct: 20}
+
+  - id: HSI-004
+    group: hsi
+    title: 差分对内等长（skew <= 0.15mm ≈ 1ps）
+    applies_to: [net]
+    severity: error
+    source:
+      doc: "ΔL = Δt/v（FR-4 stripline 约 1ns/15cm，1ps ≈ 0.15mm）"
+      locator: "https://en.wikipedia.org/wiki/Signal_integrity"
+    evidence: application-note-backed
+    verification_status: tested
+    check:
+      op: intra_pair_skew
+      params: {max_skew_mm: 0.15}
+
+  - id: HSI-005
+    group: hsi
+    title: 过孔/分支桩线 <= 0.5 inch
+    applies_to: [net]
+    severity: warning
+    source:
+      doc: "Analog Devices MT-097：分支 stub 长度应 < 0.5 inch"
+      locator: "https://www.analog.com/media/en/training-seminars/tutorials/MT-097.pdf"
+    evidence: application-note-backed
+    verification_status: tested
+    check:
+      op: stub_length
+      params: {max_stub_mm: 12.7}
+
+  - id: HSI-006
+    group: hsi
+    title: 信号层必须有相邻参考平面
+    applies_to: [stackup]
+    severity: error
+    source:
+      doc: "protoexpress：保持回流路径连续且靠近信号层，使用完整地平面"
+      locator: "https://www.protoexpress.com/blog/signal-integrity-issues-in-pcb/"
+    evidence: application-note-backed
+    verification_status: tested
+    check:
+      op: stackup_reference_plane
+      params: {require_adjacent: true}
+
+  - id: HSI-007
+    group: hsi
+    title: 叠层偶数层对称
+    applies_to: [stackup]
+    severity: warning
+    source:
+      doc: "protoexpress：优先偶数层（4/6/8），铜厚跨层镜像以控制翘曲"
+      locator: "https://www.protoexpress.com/blog/how-to-design-high-power-pcb-stack-up/"
+    evidence: application-note-backed
+    verification_status: tested
+    check:
+      op: stackup_symmetric
+      params: {even_layers: true}
+
+  - id: HSI-008
+    group: hsi
+    title: PDN 目标阻抗 Z = ΔV/ΔI
+    applies_to: [rail]
+    severity: error
+    source:
+      doc: "Power integrity：目标阻抗 Z_target = ΔV / ΔI"
+      locator: "https://en.wikipedia.org/wiki/Power_integrity"
+    evidence: application-note-backed
+    verification_status: tested
+    check:
+      op: pd_target_impedance
+      params: {delta_v: 0.05, delta_i: 0.5}
+
+  - id: HSI-009
+    group: hsi
+    title: 平行走线间距 >= 3W（串扰）
+    applies_to: [net]
+    severity: warning
+    source:
+      doc: "protoexpress/Sierra Circuits：间距应为线宽的三倍（3W）"
+      locator: "https://www.protoexpress.com/blog/signal-integrity-issues-in-pcb/"
+    evidence: application-note-backed
+    verification_status: tested
+    check:
+      op: crosstalk_spacing
+      params: {multiple: 3.0}

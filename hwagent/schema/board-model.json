@@ -18,7 +18,9 @@
     "nets": { "type": "object" },
     "peripherals": { "type": "array" },
     "power_on_sequence": { "type": "array" },
-    "assumptions": { "type": "array" }
+    "assumptions": { "type": "array" },
+    "net_attributes": { "type": "object" },
+    "stackup": { "type": "object" }
   },
   "additionalProperties": true
 }

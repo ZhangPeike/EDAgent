@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "post-fabrication verification record (TDR / VNA / eye / EMC)",
+  "type": "object",
+  "required": ["schema_version", "kind", "board", "source"],
+  "properties": {
+    "schema_version": { "type": "integer", "minimum": 1 },
+    "kind": { "const": "verification-record" },
+    "board": { "type": "string" },
+    "status": { "type": "string" },
+    "verification": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["stage", "item", "method", "result", "status"],
+        "properties": {
+          "stage": { "type": "string", "enum": ["design", "post_fab"] },
+          "item": {
+            "type": "string",
+            "enum": ["tdr_impedance", "vna_sparam", "eye_bert", "emc_pre", "decoupling", "other"]
+          },
+          "method": { "type": "string" },
+          "standard": { "type": "string" },
+          "measured": { "type": "object" },
+          "criteria": { "type": "object" },
+          "result": { "type": "string", "enum": ["pass", "fail", "not_run"] },
+          "status": { "type": "string", "enum": ["run", "not_run"] },
+          "evidence": {
+            "type": "string",
+            "enum": ["datasheet-backed", "application-note-backed", "verified-by-build", "inferred", "proposed"]
+          },
+          "verified_at": { "type": "string" }
+        },
+        "additionalProperties": true
+      }
+    },
+    "source": {
+      "type": "object",
+      "required": ["doc", "evidence"],
+      "properties": {
+        "doc": { "type": "string" },
+        "locator": { "type": "string" },
+        "evidence": {
+          "type": "string",
+          "enum": ["datasheet-backed", "application-note-backed", "verified-by-build", "inferred", "proposed"]
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "additionalProperties": true
+}

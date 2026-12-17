@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PCB stackup (layer build-up + impedance targets)",
+  "type": "object",
+  "required": ["schema_version", "kind", "stackup", "source"],
+  "properties": {
+    "schema_version": { "type": "integer", "minimum": 1 },
+    "kind": { "const": "stackup" },
+    "name": { "type": "string" },
+    "status": { "type": "string" },
+    "stackup": {
+      "type": "object",
+      "required": ["layer_count", "layers"],
+      "properties": {
+        "layer_count": { "type": "integer", "minimum": 2 },
+        "layers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["layer", "type"],
+            "properties": {
+              "layer": { "type": "integer" },
+              "type": { "type": "string", "enum": ["signal", "plane", "dielectric"] },
+              "material": { "type": "string" },
+              "thickness_mm": { "type": "number" },
+              "reference_plane": { "type": "string" },
+              "copper_mm": { "type": "number" }
+            },
+            "additionalProperties": true
+          }
+        },
+        "impedance_targets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["net_class", "z0_ohm", "tol_pct", "topology"],
+            "properties": {
+              "net_class": { "type": "string" },
+              "z0_ohm": { "type": "number" },
+              "tol_pct": { "type": "number" },
+              "topology": { "type": "string", "enum": ["microstrip", "stripline"] }
+            },
+            "additionalProperties": true
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    "source": {
+      "type": "object",
+      "required": ["doc", "evidence"],
+      "properties": {
+        "doc": { "type": "string" },
+        "locator": { "type": "string" },
+        "evidence": {
+          "type": "string",
+          "enum": ["datasheet-backed", "application-note-backed", "verified-by-build", "inferred", "proposed"]
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "additionalProperties": true
+}

@@ -173,18 +173,37 @@ class HostBackend:
             output_tail=(out or "")[-400:], complete=passed)
 
 
+def probe_backends() -> dict:
+    """Detect simulation/HIL tooling honestly (never assumes availability)."""
+    out: dict = {}
+    for key, exe in (("renode", "renode"),
+                     ("qemu-system-arm", "qemu-system-arm"),
+                     ("qemu-system-xtensa", "qemu-system-xtensa"),
+                     ("qemu-system-riscv32", "qemu-system-riscv32"),
+                     ("openocd", "openocd"),
+                     ("pyocd", "pyocd"),
+                     ("st-flash", "st-flash")):
+        path = shutil.which(exe)
+        out[key] = {"found": bool(path), "path": path}
+    return out
+
+
 class OpenOCDBackend:
     name = "openocd"
 
     def available(self) -> bool:
-        return shutil.which("openocd") is not None
+        return any(shutil.which(x) for x in ("openocd", "pyocd"))
 
     def run(self, project, profile: str = "target", suite: Path | None = None,
             timeout_s: int = 30, runner=None) -> TestRunResult:
+        probes = probe_backends()
+        found = [k for k in ("openocd", "pyocd", "st-flash") if probes[k]["found"]]
+        if not found:
+            reason = "实板 HIL 未执行（缺少 openocd/pyocd/st-flash 调试器）"
+        else:
+            reason = "实板 HIL 未执行（已发现调试器，但未连接实板/串口）"
         return TestRunResult(
-            self.name, "unverified", False,
-            unverified=["实板 HIL 未执行（缺少 openocd 或未连接实板）"],
-            complete=False)
+            self.name, "unverified", False, unverified=[reason], complete=False)
 
 
 def _repo_root() -> Path:
@@ -211,4 +230,5 @@ def run_fw_tests(project, target: str = "sim", suite: Path | None = None,
     payload = result.to_dict()
     payload["command"] = "fw test"
     payload["target"] = target
+    payload["backends"] = probe_backends()
     return payload

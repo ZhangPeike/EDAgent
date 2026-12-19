@@ -69,6 +69,27 @@ Apache-2.0），离线可构建。
 （非完整 CubeMX 工程）；实时性以实板测量为准，不承诺安全认证；工具链/仿真器缺失时
 明确标注“未构建/未检查/未仿真”，绝不伪报通过。
 
+## ESS E2/E3（仿真闭环 / 第二目标 / 跨架构 / S1）
+
+- **HIL 测试闭环（E2）**：`fw test --target host|sim|hil`
+  - host：周期调度抖动/截止期（`T-SCHED-001`）、总线错误注入恢复（`T-BUS-001`，软件注入）、看门狗恢复模型（`T-WDG-001`）；
+  - sim：QEMU 下追加 `T-RT-001`（SysTick 推进、无 2ms 卡死）并输出 `HWAGENT_METRIC:*`；
+  - `fw test --target hil` 探测 openocd/pyocd/st-flash，缺调试器/实板时如实 `unverified`。
+- **ESP32 第二目标（E2）**：`hwagent fw init projects/x --mcu ESP32` 生成 ESP-IDF 工程（FreeRTOS 任务、UART/GPIO、`sdkconfig.defaults`、`partitions.csv`）；`fw build` 需 `idf.py`，缺失标 `unverified`。
+- **行业模板（E2，演示级）**：
+  - `hwagent app new drone-fc -o projects/drone` → PX4 板级配置骨架 + manifest（不含姿态控制/导航算法）；
+  - `hwagent app new ugv-av -o projects/ugv` → ROS2/TROS 节点骨架 + Nav2 参数 + manifest（不含感知/规划算法）。
+- **跨架构迁移（E3）**：`hwagent fw migrate projects/mcu1 --to ESP32C3 --target zephyr`
+  - 生成 Zephyr 工程（`CMakeLists.txt`/`prj.conf`/devicetree overlay/`src/main.c`），diff 含 arch/clock/DMA/IRQ/引脚；
+  - DMA/IRQ/HAL/构建/实板列入人工迁移清单；`west` 缺失时构建/仿真为 `unverified`。
+- **S1 / PX4（E3）**：
+  - `hwagent s1 new -o projects/s1` → FMUv6X 参考工程（DS-012 rev5 三域 IMU 子系统）；
+  - `hwagent s1 revise projects/s1` → IMU3 槽位 ICM42649→ADIS16470，暴露机械尺寸冲突并给出替代路径；
+  - `hwagent fw init projects/s1 --mcu STM32H753 --target px4` → `silicon.yaml`（HSE 16MHz/SPI1-5/I2C4/三域电源使能）+ `px4/default.px4board`/`board_config.h`/`rc.board_sensors`，与参考结构 diff 未解释差异=0；
+  - PX4 无工具链/参考仓库时构建与真实仓库 diff 如实 `unverified`。
+
+> E2/E3 诚实边界：ESP-IDF/Zephyr/PX4 工具链本机未安装时只做确定性生成与结构校验，构建一律 `unverified`；QEMU 不是实芯片；行业模板为演示级；实板 HIL 未执行。
+
 ## 产出与路径
 
 | 路径 | 内容 |

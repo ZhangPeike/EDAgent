@@ -107,3 +107,24 @@ def test_run_fw_tests_dispatches(monkeypatch, tmp_path):
     out = run_fw_tests(P(), "sim")
     assert out["command"] == "fw test" and out["target"] == "sim"
     assert out["status"] == "unverified"
+
+
+def test_probe_backends_reports_tools():
+    from hwagent.ess.hil import probe_backends
+    probes = probe_backends()
+    assert {"renode", "qemu-system-arm", "qemu-system-xtensa",
+            "openocd", "pyocd"} <= set(probes)
+    assert all(isinstance(v["found"], bool) for v in probes.values())
+
+
+def test_run_fw_tests_hil_is_unverified_with_backends(tmp_path, monkeypatch):
+    from hwagent.ess.hil import run_fw_tests
+    monkeypatch.setattr(shutil, "which", lambda _: None)
+
+    class P:
+        root = tmp_path
+
+    out = run_fw_tests(P(), "hil")
+    assert out["status"] == "unverified" and out["target"] == "hil"
+    assert any("openocd" in u or "调试器" in u for u in out["unverified"])
+    assert "backends" in out

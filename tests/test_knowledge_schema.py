@@ -13,8 +13,8 @@ def test_knowledge_artifacts_present():
     results = loader.validate_paths([str(KB / "boards"), str(KB / "circuits"),
                                      str(KB / "components"), str(KB / "templates")])
     # 2 boards/circuits + 2 prior components(adis, fmuv6x) + 2 templates
-    # + 3 ESS MCU/equivalence artifacts = 9
-    assert len(results) == 9
+    # + 3 ESS MCU/equivalence + 3 E2/E3 MCU facts (esp32, esp32c3, stm32h753) = 12
+    assert len(results) == 12
     assert all(r["valid"] for r in results)
 
 

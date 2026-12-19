@@ -185,12 +185,46 @@ def cmd_fw_test(args) -> int:
     return 0 if payload.get("passed") else 1
 
 
+def _migrate_cross_arch(args, project, current, facts, spec) -> int:
+    from .migration import apply_cross_arch_migration, plan_cross_arch_migration
+    plan = plan_cross_arch_migration(current, args.to, facts, spec)
+    applied = apply_cross_arch_migration(project, plan, facts, spec)
+    silicon_errors = (validate_silicon(plan.new_silicon, facts)
+                      + check_dma_irq(plan.new_silicon, facts))
+    checks = [
+        {"name": "silicon", "status": "pass" if not silicon_errors else "fail"},
+        {"name": "build", "status": "unverified"},
+        {"name": "static", "status": "unverified"},
+        {"name": "sim", "status": "unverified"},
+    ]
+    passed = not silicon_errors
+    ess = _read_ess(project)
+    ess.update({"migration": plan.to_dict(), "silicon": _ess_summary(plan.new_silicon),
+                "status": "applied_unverified" if passed else "failed",
+                "build": {"status": "unverified", "errors": [],
+                          "unverified": ["未构建（west/Zephyr 工具链未安装）"]}})
+    _write_ess(project, ess)
+    _render(project, ess)
+    applied = {k: v for k, v in applied.items() if k != "command"}
+    payload = _fw_payload(
+        "fw migrate", status="applied_unverified" if passed else "failed",
+        passed=passed, complete=False, **applied, checks=checks,
+        unverified=[u.get("reason") for u in plan.unsupported]
+        + (["silicon 校验失败"] if silicon_errors else []))
+    if silicon_errors:
+        payload["errors"] = silicon_errors
+    _emit(args, payload)
+    return 0 if passed else 1
+
+
 def cmd_fw_migrate(args) -> int:
     project = _project(args.project)
     current = _load_silicon(project)
     facts = load_mcu_facts(args.to)
     spec = project.read_json("firmware-spec.json") or derive_firmware_spec(
         board_doc=project.read_doc("board"), mcu_mpn=args.to)
+    if getattr(args, "target", "stm32") == "zephyr":
+        return _migrate_cross_arch(args, project, current, facts, spec)
     plan = plan_migration(current, args.to, facts, _load_equivalence(), spec,
                           policy=args.clock_policy)
     target = get_target(facts.get("target") or "stm32")

@@ -1,0 +1,24 @@
+schema_version: 1
+kind: knowledge
+category: component
+part: ESP32C3
+family: riscv32
+target: zephyr
+package: MODULE
+core: rv32imc
+flash_kb: 4096
+ram_kb: 400
+clock:
+  sysclk_max_hz: 160000000
+  xtal_hz: 40000000
+pins:
+  "2": {port: GPIO2, functions: [GPIO]}
+  "3": {port: GPIO3, functions: [GPIO]}
+  "4": {port: GPIO4, functions: [GPIO]}
+  "5": {port: GPIO5, functions: [GPIO]}
+source:
+  doc: "Espressif ESP32-C3 Datasheet / Zephyr riscv32 (ESP32-C3) board support"
+  evidence: datasheet-backed
+status: draft
+notes:
+  - "E3 cross-architecture (RISC-V) target facts for Zephyr migration; pin subset only."

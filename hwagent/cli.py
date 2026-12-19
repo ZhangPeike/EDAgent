@@ -54,6 +54,7 @@ def _add_fw_parser(sub):
     p.add_argument("project")
     p.add_argument("--to", required=True)
     p.add_argument("--clock-policy", choices=["preserve", "max"], default="preserve")
+    p.add_argument("--target", choices=["stm32", "zephyr"], default="stm32")
     p.add_argument("--json", action="store_true")
     return fw
 

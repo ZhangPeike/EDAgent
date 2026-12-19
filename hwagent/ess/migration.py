@@ -244,3 +244,121 @@ def apply_migration(project, plan: MigrationPlan, target,
             "diff": [d.to_dict() for d in plan.diff],
             "unsupported": plan.unsupported,
             "migration": str(project.path("migration"))}
+
+
+def plan_cross_arch_migration(current_silicon: dict, to_mpn: str, facts: dict,
+                              firmware_spec: dict) -> MigrationPlan:
+    """E3 cross-architecture migration (e.g. STM32 ARM -> RISC-V/Zephyr).
+
+    Pin numbers and DMA/IRQ vectors are not portable across architectures; they
+    are remapped only where the target facts allow it and otherwise reported as
+    unsupported. Build stays unverified unless west/Zephyr is available.
+    """
+    from .targets.zephyr import ZephyrTarget
+    from .targets.base import TargetError
+
+    old_mcu = current_silicon.get("mcu") or {}
+    tz = int(((current_silicon.get("clock_tree") or {}).get("sysclk") or {}).get("hz", 72_000_000))
+    try:
+        sol = ZephyrTarget().solve_clock(facts, tz)
+    except TargetError:
+        sol = ZephyrTarget().solve_clock(facts, int((facts.get("clock") or {}).get("sysclk_max_hz", tz)))
+
+    new = copy.deepcopy(current_silicon)
+    new["mcu"] = {"part": facts["part"], "family": facts["family"], "adapter": "zephyr",
+                  "package": facts["package"], "core": facts["core"],
+                  "flash_kb": facts.get("flash_kb"), "ram_kb": facts.get("ram_kb")}
+    new["clock_tree"] = sol.to_dict()
+
+    facts_pins = facts.get("pins") or {}
+    used_target: set[str] = set()
+    unmapped: list[str] = []
+    new_pins: list[dict] = []
+    unsupported: list[dict] = []
+    for pin in current_silicon.get("pins") or []:
+        sig = pin.get("signal") or ""
+        mode = pin.get("mode") or ""
+        match = None
+        for no, fp in facts_pins.items():
+            if str(no) in used_target:
+                continue
+            fns = fp.get("functions") or []
+            if sig in fns or (("GPIO" in fns) and mode not in ("POWER", "RESET")):
+                match = (str(no), fp)
+                break
+        if match is None:
+            unmapped.append(sig or str(pin.get("mcu_pin")))
+            continue
+        no, fp = match
+        used_target.add(no)
+        new_pins.append({"mcu_pin": fp.get("port"), "pin_no": no, "signal": sig,
+                         "mode": mode, "net": pin.get("net")})
+    if unmapped:
+        unsupported.append({"item": "引脚映射（" + ", ".join(unmapped) + "）",
+                            "reason": "跨架构：目标 facts 无已验证引脚映射（需人工核对 devicetree）"})
+    new["pins"] = new_pins
+    new["dma"] = []
+    new["irq"] = []
+    new["rtos"] = {"kernel": "zephyr", "scheduler": "preemptive",
+                   "tasks": list(firmware_spec.get("tasks") or [])}
+    new["sim_profiles"] = {"qemu": {"available": False,
+                                    "reason": "无 Zephyr/QEMU 仿真配置（west 未安装）"}}
+
+    diff: list[DiffItem] = [
+        DiffItem("arch", "core", old_mcu.get("core"), facts["core"], "regenerate",
+                 "跨架构迁移：Zephyr + devicetree"),
+        DiffItem("arch", "adapter", old_mcu.get("adapter"), "zephyr", "regenerate",
+                 "厂商 HAL → Zephyr 驱动/devicetree"),
+    ]
+    if current_silicon.get("dma"):
+        diff.append(DiffItem("dma", "all",
+                             [d.get("stream") for d in current_silicon["dma"]],
+                             None, "manual", "跨架构：DMA 由 devicetree/驱动接管，需人工核对"))
+    if current_silicon.get("irq"):
+        diff.append(DiffItem("irq", "all",
+                             [i.get("name") for i in current_silicon["irq"]],
+                             None, "manual", "跨架构：中断控制器映射需人工核对"))
+    diff.append(DiffItem("pin", "all", "原封装引脚", "Zephyr devicetree 别名", "manual",
+                         "跨架构引脚编号不可直接复用；overlay 为骨架"))
+    unsupported.extend([
+        {"item": "DMA/IRQ 向量映射", "reason": "跨架构迁移不自动映射；由 devicetree 接管，需人工核对"},
+        {"item": "厂商 HAL 初始化", "reason": "原厂商 HAL 不适用于新架构目标"},
+        {"item": "构建验证", "reason": "west/Zephyr 工具链未安装（unverified）"},
+        {"item": "实板 HIL", "reason": "无实板"},
+    ])
+    new["provenance"] = {
+        "generator": "hwagent fw migrate (cross-arch)",
+        "created_at": __import__("datetime").datetime.now(
+            __import__("datetime").timezone.utc).isoformat(timespec="seconds"),
+        "sources": ["silicon.yaml", "firmware-spec.json",
+                    f"hardware-knowledge/components/mcu/{to_mpn.lower()}.yaml"],
+        "evidence": "datasheet-backed",
+    }
+    return MigrationPlan(old_mcu.get("part", ""), to_mpn, new, diff, unsupported)
+
+
+def apply_cross_arch_migration(project, plan: MigrationPlan, facts: dict,
+                               firmware_spec: dict | None = None,
+                               label: str = "fw-migrate-cross") -> dict:
+    from .zephyrgen import generate_zephyr_firmware
+    spec = copy.deepcopy(firmware_spec or {})
+    spec["mcu"] = plan.to_mcu
+    spec.setdefault("target", {})
+    spec["target"]["adapter"] = "zephyr"
+    spec["target"]["family"] = plan.new_silicon["mcu"]["family"]
+    spec["target"]["hal"] = "zephyr"
+    spec.setdefault("clock_requirements", {})
+    spec["clock_requirements"]["sysclk_hz"] = plan.new_silicon["clock_tree"]["sysclk"]["hz"]
+    files = generate_zephyr_firmware(plan.new_silicon, spec, facts=facts)
+    files["silicon.yaml"] = yaml.safe_dump(plan.new_silicon, allow_unicode=True,
+                                           sort_keys=False)
+    files["firmware-spec.json"] = __import__("json").dumps(
+        spec, ensure_ascii=False, indent=2)
+    apply_files(project.root, files, label)
+    migration = plan.to_dict()
+    project.write_json("migration.json", migration)
+    return {"command": "fw migrate", "from": plan.from_mcu, "to": plan.to_mcu,
+            "target": "zephyr",
+            "diff": [d.to_dict() for d in plan.diff],
+            "unsupported": plan.unsupported,
+            "migration": str(project.path("migration"))}

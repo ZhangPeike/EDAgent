@@ -119,6 +119,30 @@ def _limits(silicon: dict, profile: str) -> tuple[int, int]:
     return flash, ram
 
 
+def _build_esp32(project, root: Path) -> BuildResult:
+    """ESP-IDF build gate: `idf.py` is the judge; absent -> unverified."""
+    idf = shutil.which("idf.py")
+    tc = {"idf.py": {"name": "idf.py", "found": bool(idf), "path": idf,
+                     "version": None}}
+    if not idf:
+        return BuildResult("fw build", "target", "unverified", False, tc,
+                           unverified=["未构建（缺少 idf.py，ESP-IDF 工具链未安装）"],
+                           complete=False)
+    fw = root / "firmware"
+    checks, errors = [], []
+    for name, cmd in (("set-target", [idf, "set-target", "esp32"]),
+                      ("build", [idf, "build"])):
+        rc, out, err = run_command(cmd, fw, timeout_s=600)
+        checks.append({"name": name, "status": "pass" if rc == 0 else "fail",
+                       "details": [] if rc == 0 else [(err or out)[-400:]]})
+        if rc != 0:
+            errors.append(f"idf.py {name} 失败 ({rc})")
+            break
+    return BuildResult("fw build", "target", "pass" if not errors else "fail",
+                       not errors, tc, artifacts={"build_dir": str(fw / "build")},
+                       checks=checks, errors=errors, complete=not errors)
+
+
 def build(project, profile: str = "target", toolchain=None,
           runner=run_command, silicon: dict | None = None,
           config=None) -> BuildResult:
@@ -132,6 +156,9 @@ def build(project, profile: str = "target", toolchain=None,
            "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"]
     if profile == "sim":
         cmd.append("-DHWAGENT_SIM=ON")
+
+    if silicon and (silicon.get("mcu") or {}).get("family") == "esp32":
+        return _build_esp32(project, root)
 
     tc = toolchain if toolchain is not None else detect_toolchain(config)
     tc_dict = {k: v.to_dict() for k, v in tc.items()}

@@ -1,0 +1,26 @@
+schema_version: 1
+kind: knowledge
+category: component
+part: ESP32
+family: esp32
+target: esp32
+package: MODULE
+core: xtensa-lx6
+flash_kb: 4096
+ram_kb: 520
+clock:
+  sysclk_max_hz: 240000000
+  xtal_hz: 40000000
+  apb_max_hz: 80000000
+pins:
+  "0": {port: GPIO0, functions: [GPIO, BOOT, ADC]}
+  "1": {port: GPIO1, functions: [GPIO, UART0_TX]}
+  "2": {port: GPIO2, functions: [GPIO, ADC]}
+  "3": {port: GPIO3, functions: [GPIO, UART0_RX]}
+  "4": {port: GPIO4, functions: [GPIO, ADC]}
+source:
+  doc: "Espressif ESP32 Datasheet / ESP-IDF v5.x (GPIO & clock)"
+  evidence: datasheet-backed
+status: draft
+notes:
+  - "ESP-IDF target adapter (E2 second target). Pin subset only; build requires idf.py."

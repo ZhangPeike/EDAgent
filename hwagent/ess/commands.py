@@ -101,8 +101,18 @@ def cmd_fw_init(args) -> int:
         _emit(args, payload)
         return 1
 
-    target = get_target(facts.get("target") or "stm32")
-    files = generate_firmware(silicon, spec, target)
+    adapter = facts.get("target") or "stm32"
+    if adapter == "esp32":
+        from .espgen import generate_esp32_firmware
+        files = generate_esp32_firmware(silicon, spec)
+        required = ("firmware/main/app_main.c", "firmware/CMakeLists.txt",
+                    "firmware/sdkconfig.defaults")
+    else:
+        target = get_target(adapter)
+        files = generate_firmware(silicon, spec, target)
+        required = ("firmware/app/main.c", "firmware/drivers/hal.h",
+                    "firmware/bsp/clock.c", "firmware/CMakeLists.txt",
+                    "tests/fw/suite.yaml")
     files["silicon.yaml"] = yaml.safe_dump(silicon, allow_unicode=True,
                                            sort_keys=False)
     files["firmware-spec.json"] = json.dumps(spec, ensure_ascii=False, indent=2)
@@ -113,9 +123,7 @@ def cmd_fw_init(args) -> int:
         loader.validate_doc(loader.load_file(staging / "silicon.yaml"), "silicon")
         loader.validate_doc(loader.load_file(staging / "firmware-spec.json"),
                             "firmware-spec")
-        for rel in ("firmware/app/main.c", "firmware/drivers/hal.h",
-                    "firmware/bsp/clock.c", "firmware/CMakeLists.txt",
-                    "tests/fw/suite.yaml"):
+        for rel in required:
             if not (staging / rel).exists():
                 raise DesignError(f"生成产物缺少 {rel}")
 

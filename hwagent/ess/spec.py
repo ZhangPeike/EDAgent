@@ -41,7 +41,7 @@ def find_mcu(board_doc: dict) -> tuple[str, dict]:
     for ref, inst in (board_doc.get("instances") or {}).items():
         if not isinstance(inst, dict):
             continue
-        if inst.get("kind") == "mcu" or str(inst.get("mpn", "")).upper().startswith("STM32"):
+        if inst.get("kind") == "mcu" or str(inst.get("mpn", "")).upper().startswith(("STM32", "ESP32")):
             found.append((ref, inst))
     if len(found) != 1:
         raise SchemaError(
@@ -68,10 +68,14 @@ def _io_from_signals(ref: str, inst: dict) -> list[dict]:
 
 def _family_from_mpn(mpn: str) -> str:
     m = (mpn or "").upper()
+    if m.startswith("ESP32"):
+        return "esp32"
     if "STM32G4" in m:
         return "stm32g4"
     if "STM32F1" in m:
         return "stm32f1"
+    if "STM32H7" in m:
+        return "stm32h7"
     return "stm32f1"
 
 
@@ -86,7 +90,7 @@ def derive_firmware_spec(*, board_doc: dict, mcu_mpn: str | None = None,
     ref, inst = find_mcu(board_doc)
     mpn = mcu_mpn or inst.get("mpn") or ""
     io = _io_from_signals(ref, inst)
-    has_uart = any(str(s.get("peripheral") or "").startswith("USART") for s in io)
+    has_uart = any(str(s.get("peripheral") or "").startswith(("USART", "UART")) for s in io)
     if uart_baud is None:
         for p in board_doc.get("peripherals") or []:
             if isinstance(p, dict) and p.get("kind") == "uart":
@@ -104,8 +108,9 @@ def derive_firmware_spec(*, board_doc: dict, mcu_mpn: str | None = None,
         "schema_version": 1,
         "kind": "firmware-spec",
         "mcu": mpn,
-        "target": {"adapter": "stm32", "family": fam,
-                   "hal": "st-hal-vendor"},
+        "target": {"adapter": "stm32" if fam.startswith("stm32") else fam,
+                   "family": fam,
+                   "hal": "st-hal-vendor" if fam.startswith("stm32") else "esp-idf"},
         "clock_requirements": {
             "sysclk_hz": clock_hz, "policy": "preserve",
             "systick_hz": 1000, "uart": uart,

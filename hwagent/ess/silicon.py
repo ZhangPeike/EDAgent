@@ -9,10 +9,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from ..errors import DesignError, SchemaError
+from .targets import get_target
 from .targets.base import TargetError
-from .targets.stm32 import Stm32Target
 
 MCU_ROOT = Path(__file__).resolve().parents[2] / "hardware-knowledge/components/mcu"
+
+
+def _target(facts: dict):
+    return get_target(facts.get("target") or "stm32")
 
 
 def load_mcu_facts(mpn: str, root: Path = MCU_ROOT) -> dict:
@@ -36,7 +40,7 @@ def find_mcu_ref(board_doc: dict, mpn: str | None = None) -> str:
 
 def solve_clock(facts: dict, target_hz: int = 72_000_000) -> dict:
     try:
-        return Stm32Target().solve_clock(facts, target_hz).to_dict()
+        return _target(facts).solve_clock(facts, target_hz).to_dict()
     except TargetError as e:
         raise DesignError(str(e)) from e
 
@@ -62,8 +66,8 @@ def build_silicon(*, board_doc: dict, netlist_doc: dict, mcu_mpn: str,
     for pin_no, sig in sorted(signals.items(), key=lambda kv: str(kv[0])):
         sig = dict(sig)
         signal = sig.get("signal") or ""
-        fn = Stm32Target().pin_function(facts, pin_no, signal,
-                                        str(sig.get("mode") or ""))
+        fn = _target(facts).pin_function(facts, pin_no, signal,
+                                       str(sig.get("mode") or ""))
         if fn is None:
             errors.append(f"{ref}.{pin_no}: {facts['part']} 无此引脚/复用功能 {signal!r}")
             continue
@@ -90,12 +94,13 @@ def build_silicon(*, board_doc: dict, netlist_doc: dict, mcu_mpn: str,
         raise DesignError(
             f"{ref} 有 {len(missing_nc)} 个未使用引脚未列入 nc_pins: {missing_nc[:8]}")
 
-    # DMA + IRQ for the requested UARTs.
+    # DMA + IRQ for the requested UARTs (STM32 only; ESP-IDF owns UART/DMA).
     dma: list[dict] = []
     irq: list[dict] = []
-    for uart in (firmware_spec.get("clock_requirements") or {}).get("uart") or []:
+    is_stm32 = str(facts.get("family") or "").startswith("stm32")
+    for uart in (() if not is_stm32 else (firmware_spec.get("clock_requirements") or {}).get("uart") or []):
         name = uart.get("name") or "USART1"
-        tx = Stm32Target().dma_for(facts, f"{name}_TX")
+        tx = _target(facts).dma_for(facts, f"{name}_TX")
         if tx is None:
             raise DesignError(f"知识库未给出 {name}_TX 的 DMA 请求映射")
         stream = tx.get("stream") or ""
@@ -105,15 +110,16 @@ def build_silicon(*, board_doc: dict, netlist_doc: dict, mcu_mpn: str,
                                   (tx.get("irq"), 2)):
             if not irq_name:
                 continue
-            vector = Stm32Target().irq_vector(facts, irq_name)
+            vector = _target(facts).irq_vector(facts, irq_name)
             if vector is None:
                 raise DesignError(f"知识库未给出 {irq_name} 的向量号")
             irq.append({"name": irq_name, "vector": vector,
                         "preempt": preempt, "sub": 0})
-    irq.append({"name": "SysTick", "preempt": 15, "sub": 0})
+    if is_stm32:
+        irq.append({"name": "SysTick", "preempt": 15, "sub": 0})
 
     tasks = (firmware_spec.get("tasks") or [])
-    sim = Stm32Target().memory_regions(facts, "sim")
+    sim = _target(facts).memory_regions(facts, "sim")
     sim_profile = {"qemu": {
         "machine": "stm32vldiscovery" if facts.get("family") == "stm32f1" else None,
         "cpu": facts.get("core"),
@@ -142,7 +148,7 @@ def build_silicon(*, board_doc: dict, netlist_doc: dict, mcu_mpn: str,
         "schema_version": 1,
         "kind": "silicon",
         "mcu": {"part": facts["part"], "family": facts["family"],
-                "adapter": "stm32", "package": facts["package"],
+                "adapter": facts.get("target") or "stm32", "package": facts["package"],
                 "core": facts["core"], "flash_kb": facts.get("flash_kb"),
                 "ram_kb": facts.get("ram_kb")},
         "clock_tree": clock,
@@ -150,8 +156,8 @@ def build_silicon(*, board_doc: dict, netlist_doc: dict, mcu_mpn: str,
         "unused_pins": unused,
         "dma": dma,
         "irq": irq,
-        "rtos": {"kernel": "baremetal", "scheduler": "periodic",
-                 "tasks": tasks},
+        "rtos": {"kernel": "freertos" if facts.get("target") == "esp32" else "baremetal",
+                 "scheduler": "periodic", "tasks": tasks},
         "power_on_sequence": [],
         "sim_profiles": sim_profile,
         "assumptions": assumptions,
@@ -180,8 +186,8 @@ def validate_silicon(doc: dict, facts: dict | None = None) -> list[str]:
             errors.append(f"引脚 {key} 重复分配")
         seen[key] = p.get("signal")
         if facts is not None:
-            fn = Stm32Target().pin_function(facts, key, p.get("signal") or "",
-                                            str(p.get("mode") or ""))
+            fn = _target(facts).pin_function(facts, key, p.get("signal") or "",
+                                      str(p.get("mode") or ""))
             if fn is None:
                 errors.append(f"引脚 {key} 无复用功能 {p.get('signal')!r}")
     return errors
@@ -193,7 +199,7 @@ def check_pin_cross(board_doc: dict, netlist_doc: dict, silicon: dict,
     ref = None
     for r, inst in (board_doc.get("instances") or {}).items():
         if isinstance(inst, dict) and (inst.get("kind") == "mcu"
-                                       or str(inst.get("mpn", "")).upper().startswith("STM32")):
+                                       or str(inst.get("mpn", "")).upper().startswith(("STM32", "ESP32"))):
             ref = r
             break
     if ref is None:
@@ -225,6 +231,6 @@ def check_dma_irq(silicon: dict, facts: dict) -> list[str]:
             errors.append(f"IRQ {name} 重复分配")
         vectors[name] = name
         vector = i.get("vector")
-        if vector is not None and Stm32Target().irq_vector(facts, name) is None:
+        if vector is not None and _target(facts).irq_vector(facts, name) is None:
             errors.append(f"IRQ {name} 不在知识库向量表中")
     return errors

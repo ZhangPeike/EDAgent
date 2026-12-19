@@ -3,8 +3,9 @@ from __future__ import annotations
 
 from .base import ClockSolution, TargetError
 from .stm32 import Stm32Target
+from .esp32 import Esp32Target
 
-_REGISTRY = {"stm32": Stm32Target}
+_REGISTRY = {"stm32": Stm32Target, "esp32": Esp32Target}
 
 
 def get_target(family: str):
@@ -14,4 +15,4 @@ def get_target(family: str):
     return _REGISTRY[key]()
 
 
-__all__ = ["ClockSolution", "TargetError", "Stm32Target", "get_target"]
+__all__ = ["ClockSolution", "TargetError", "Stm32Target", "Esp32Target", "get_target"]

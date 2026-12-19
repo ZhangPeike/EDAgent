@@ -31,6 +31,8 @@ def _add_fw_parser(sub):
     p.add_argument("project")
     p.add_argument("--mcu", required=True)
     p.add_argument("--spec", default=None)
+    p.add_argument("--target", choices=["auto", "stm32", "esp32", "zephyr", "px4"],
+                   default="auto")
     p.add_argument("--json", action="store_true")
 
     p = fws.add_parser("build", help="编译固件（arm-none-eabi-gcc）")
@@ -75,6 +77,18 @@ def _add_app_parser(sub):
     n.add_argument("-o", "--out", required=True)
     n.add_argument("--json", action="store_true")
     return app
+
+
+def _add_s1_parser(sub):
+    s1 = sub.add_parser("s1", help="S1：PX4 FMUv6X 参考工程 + ADIS16470 改版")
+    s1s = s1.add_subparsers(dest="s1_cmd", required=True)
+    n = s1s.add_parser("new")
+    n.add_argument("-o", "--out", required=True)
+    n.add_argument("--json", action="store_true")
+    r = s1s.add_parser("revise")
+    r.add_argument("project")
+    r.add_argument("--json", action="store_true")
+    return s1
 
 
 # --------------------------------------------------------------------- parser
@@ -129,6 +143,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_revise_parser(sub)
     _add_fw_parser(sub)
     _add_app_parser(sub)
+    _add_s1_parser(sub)
 
     x = sub.add_parser("validate", help="schema + evidence-gate + L2 reference validation")
     x.add_argument("paths", nargs="+")
@@ -646,6 +661,11 @@ def _cmd_app(args) -> int:
     return cmd_app(args)
 
 
+def _cmd_s1(args) -> int:
+    from .ess.commands import cmd_s1
+    return cmd_s1(args)
+
+
 def cmd_stub(args) -> int:
     print(f"hwagent: '{args.cmd}' is not available in this slice",
           file=sys.stderr)
@@ -668,6 +688,7 @@ HANDLERS = {
     "export": cmd_export,
     "fw": _cmd_fw,
     "app": _cmd_app,
+    "s1": _cmd_s1,
     **{name: cmd_stub for name in STUB_COMMANDS},
 }
 

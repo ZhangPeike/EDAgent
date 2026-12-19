@@ -94,6 +94,7 @@ def build_silicon(*, board_doc: dict, netlist_doc: dict, mcu_mpn: str,
         raise DesignError(
             f"{ref} 有 {len(missing_nc)} 个未使用引脚未列入 nc_pins: {missing_nc[:8]}")
 
+    assumptions = list(firmware_spec.get("assumptions") or [])
     # DMA + IRQ for the requested UARTs (STM32 only; ESP-IDF owns UART/DMA).
     dma: list[dict] = []
     irq: list[dict] = []
@@ -102,6 +103,15 @@ def build_silicon(*, board_doc: dict, netlist_doc: dict, mcu_mpn: str,
         name = uart.get("name") or "USART1"
         tx = _target(facts).dma_for(facts, f"{name}_TX")
         if tx is None:
+            if not (facts.get("dma") or {}).get("requests"):
+                # Target facts have no DMA map (e.g. STM32H753 subset): skip
+                # DMA and record it as an assumption rather than inventing one.
+                if not any(a.get("id") == "A-DMA" for a in assumptions):
+                    assumptions.append({
+                        "id": "A-DMA",
+                        "text": f"{facts.get('part')} 知识库未提供 DMA 请求映射，silicon 不生成 DMA 配置",
+                        "impact": "需按芯片参考手册人工补全 DMA 分配", "needs_user": True})
+                continue
             raise DesignError(f"知识库未给出 {name}_TX 的 DMA 请求映射")
         stream = tx.get("stream") or ""
         tx["irq"] = (stream + "_IRQn") if stream.startswith("DMA1_Channel") else f"{name}_IRQn"
@@ -136,7 +146,11 @@ def build_silicon(*, board_doc: dict, netlist_doc: dict, mcu_mpn: str,
     if not sim.get("available", True):
         sim_profile["qemu"]["reason"] = sim.get("reason")
 
-    assumptions = list(firmware_spec.get("assumptions") or [])
+    if facts.get("family") == "stm32h7":
+        assumptions.append({
+            "id": "A-H7PLL",
+            "text": "STM32H753 PLL 参数未按 RM0433 逐项求解，SYSCLK 目标值需人工核对",
+            "impact": "时钟树数值可能需按 H7 参考手册调整", "needs_user": True})
     if facts.get("family") == "stm32g4":
         assumptions.append({
             "id": f"A{len(assumptions)+1}",

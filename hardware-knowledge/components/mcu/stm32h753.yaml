@@ -1,0 +1,61 @@
+schema_version: 1
+kind: knowledge
+category: component
+part: STM32H753
+family: stm32h7
+target: stm32
+package: LQFP-176
+core: cortex-m7
+flash_kb: 2048
+ram_kb: 1024
+clock:
+  hse_hz: 16000000
+  sysclk_max_hz: 480000000
+  ahb_max_hz: 240000000
+  apb1_max_hz: 120000000
+  apb2_max_hz: 120000000
+  pll: {source: HSE, mul_min: 2, mul_max: 512}
+  flash_latency: [{max_hz: 480000000, ws: 4}]
+pins:
+  "PH0": {port: PH0, functions: [GPIO, OSC_IN], af: HSE}
+  "PH1": {port: PH1, functions: [GPIO, OSC_OUT], af: HSE}
+  "PA13": {port: PA13, functions: [GPIO, SWDIO], af: SYS}
+  "PA14": {port: PA14, functions: [GPIO, SWCLK], af: SYS}
+  "PA5": {port: PA5, functions: [GPIO, SPI1_SCK]}
+  "PB4": {port: PB4, functions: [GPIO, SPI1_MISO]}
+  "PB5": {port: PB5, functions: [GPIO, SPI1_MOSI]}
+  "PF2": {port: PF2, functions: [GPIO, SPI1_DRDY]}
+  "PI9": {port: PI9, functions: [GPIO, SPI1_nCS]}
+  "PI1": {port: PI1, functions: [GPIO, SPI2_SCK]}
+  "PI2": {port: PI2, functions: [GPIO, SPI2_MISO]}
+  "PI3": {port: PI3, functions: [GPIO, SPI2_MOSI]}
+  "PH5": {port: PH5, functions: [GPIO, SPI2_nCS]}
+  "PH12": {port: PH12, functions: [GPIO, SPI2_DRDY]}
+  "PB2": {port: PB2, functions: [GPIO, SPI3_MOSI]}
+  "PC10": {port: PC10, functions: [GPIO, SPI3_SCK]}
+  "PC11": {port: PC11, functions: [GPIO, SPI3_MISO]}
+  "PI4": {port: PI4, functions: [GPIO, SPI3_nCS1]}
+  "PI8": {port: PI8, functions: [GPIO, SPI3_nCS2]}
+  "PI6": {port: PI6, functions: [GPIO, SPI3_DRDY1]}
+  "PI7": {port: PI7, functions: [GPIO, SPI3_DRDY2]}
+  "PF7": {port: PF7, functions: [GPIO, SPI5_SCK]}
+  "PF8": {port: PF8, functions: [GPIO, SPI5_MISO]}
+  "PF11": {port: PF11, functions: [GPIO, SPI5_MOSI]}
+  "PG7": {port: PG7, functions: [GPIO, SPI5_nCS]}
+  "PF14": {port: PF14, functions: [GPIO, I2C4_SCL]}
+  "PF15": {port: PF15, functions: [GPIO, I2C4_SDA]}
+  "PI11": {port: PI11, functions: [GPIO, VDD_3V3_SENSORS1_EN]}
+  "PD15": {port: PD15, functions: [GPIO, VDD_3V3_SENSORS2_EN]}
+  "PE7": {port: PE7, functions: [GPIO, VDD_3V3_SENSORS3_EN]}
+  "PG8": {port: PG8, functions: [GPIO, VDD_3V3_SENSORS4_EN]}
+dma:
+  controllers: [DMA1, DMA2]
+  requests: {}
+irq:
+  vectors: {}
+source:
+  doc: "DS-012 FMUv6X Standard rev 0.4.0 (pinout subset) + STM32H753 datasheet"
+  evidence: datasheet-backed
+status: draft
+notes:
+  - "S1 (FMUv6X) MCU facts: pin subset from DS-012 p.18-21; PLL parameters pending RM0433 verification."

@@ -102,6 +102,54 @@ def cmd_fw_init(args) -> int:
         return 1
 
     adapter = facts.get("target") or "stm32"
+    if getattr(args, "target", "auto") == "px4":
+        from . import s1 as s1mod
+        px4_files, config = s1mod.generate_px4_config(board)
+        ref = s1mod.reference_px4_config(board)
+        diffs = s1mod.structured_diff(config, ref)
+        if diffs:
+            payload = _fw_payload("fw init", status="fail",
+                                  errors=["PX4 结构化 diff 存在未解释差异: "
+                                          + "; ".join(f"{d['item']}: {d['reason']}" for d in diffs)])
+            _emit(args, payload)
+            return 1
+        files = dict(px4_files)
+        required = tuple(px4_files)
+        files["silicon.yaml"] = yaml.safe_dump(silicon, allow_unicode=True,
+                                               sort_keys=False)
+        files["firmware-spec.json"] = json.dumps(spec, ensure_ascii=False, indent=2)
+        files["proposals/firmware.json"] = json.dumps(
+            {"silicon": silicon, "firmware_spec": spec, "px4_diff": diffs},
+            ensure_ascii=False, indent=2)
+
+        def _validate_px4(staging: Path) -> None:
+            loader.validate_doc(loader.load_file(staging / "silicon.yaml"), "silicon")
+            loader.validate_doc(loader.load_file(staging / "firmware-spec.json"),
+                                "firmware-spec")
+            for rel in required:
+                if not (staging / rel).exists():
+                    raise DesignError(f"生成产物缺少 {rel}")
+
+        apply_files(project.root, files, "fw-init-px4", validator=_validate_px4)
+        ess = _read_ess(project)
+        ess.update({"status": "initialized", "silicon": _ess_summary(silicon),
+                    "files": len(files), "px4": config,
+                    "px4_diff": diffs})
+        _write_ess(project, ess)
+        _render(project, ess)
+        payload = _fw_payload(
+            "fw init", status="initialized", passed=True,
+            mcu=silicon["mcu"]["part"], target="px4",
+            clock={"sysclk_hz": silicon["clock_tree"]["sysclk"]["hz"],
+                   "apb1_hz": silicon["clock_tree"]["buses"]["APB1"]["hz"]},
+            pins=len(silicon["pins"]), dma=len(silicon["dma"]),
+            irq=len(silicon["irq"]), files=len(files),
+            px4_diff=diffs,
+            unverified=["PX4 构建验证（未安装 PX4 工具链）",
+                        "PX4 板级配置与真实 px4_fmu-v6x 仓库 diff（未提供参考仓库）",
+                        "实板 HIL（无实板）"])
+        _emit(args, payload)
+        return 0
     if adapter == "esp32":
         from .espgen import generate_esp32_firmware
         files = generate_esp32_firmware(silicon, spec)
@@ -323,3 +371,12 @@ def cmd_app(args) -> int:
         for u in payload["unverified"]:
             print(f"UNVERIFIED: {u}")
     return 0
+
+
+def cmd_s1(args) -> int:
+    from . import s1
+    if args.s1_cmd == "new":
+        return s1.cmd_s1_new(args)
+    if args.s1_cmd == "revise":
+        return s1.cmd_s1_revise(args)
+    raise UsageError(f"unknown s1 subcommand: {args.s1_cmd}")

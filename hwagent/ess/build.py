@@ -159,6 +159,12 @@ def build(project, profile: str = "target", toolchain=None,
 
     if silicon and (silicon.get("mcu") or {}).get("family") == "esp32":
         return _build_esp32(project, root)
+    if (root / "px4").is_dir() and not (root / "firmware/CMakeLists.txt").exists():
+        px4 = shutil.which("px4") or shutil.which("make")
+        tc = {"px4": {"name": "px4", "found": bool(px4), "path": px4, "version": None}}
+        return BuildResult("fw build", profile, "unverified", False, tc,
+                           unverified=["未构建（PX4 板级配置已生成；缺少 PX4 工具链/参考仓库）"],
+                           complete=False)
 
     tc = toolchain if toolchain is not None else detect_toolchain(config)
     tc_dict = {k: v.to_dict() for k, v in tc.items()}

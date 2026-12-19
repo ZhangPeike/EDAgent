@@ -21,6 +21,8 @@ class Stm32Target:
             return self._solve_f1(facts, target_hz)
         if family == "stm32g4":
             return self._solve_g4(facts, target_hz)
+        if family == "stm32h7":
+            return self._solve_h7(facts, target_hz)
         raise TargetError(f"不支持的 STM32 系列: {family!r}")
 
     def _solve_f1(self, facts: dict, target_hz: int) -> ClockSolution:
@@ -45,6 +47,23 @@ class Stm32Target:
                  "output_hz": target_hz},
             flash_wait_states=ws,
             bus_prescalers={"AHB": 1, "APB1": div, "APB2": 1})
+
+    def _solve_h7(self, facts: dict, target_hz: int) -> ClockSolution:
+        clk = facts["clock"]
+        max_hz = int(clk["sysclk_max_hz"])
+        if target_hz > max_hz:
+            raise TargetError(f"目标 {target_hz}Hz 超过 {facts['part']} 上限 {max_hz}Hz")
+        hse = int(clk.get("hse_hz", 16_000_000))
+        return ClockSolution(
+            source=f"HSE {hse // 1_000_000}MHz (H7 PLL 参数待 RM0433 核对)",
+            sysclk_hz=target_hz,
+            ahb_hz=min(target_hz, int(clk.get("ahb_max_hz", target_hz))),
+            apb1_hz=min(target_hz, int(clk.get("apb1_max_hz", target_hz))),
+            apb2_hz=min(target_hz, int(clk.get("apb2_max_hz", target_hz))),
+            pll={"input": "HSE", "input_hz": hse, "output_hz": target_hz,
+                 "verified": False},
+            flash_wait_states=self._flash_ws(clk.get("flash_latency", []), target_hz),
+            bus_prescalers={"AHB": 1, "APB1": 1, "APB2": 1})
 
     def _solve_g4(self, facts: dict, target_hz: int) -> ClockSolution:
         clk = facts["clock"]

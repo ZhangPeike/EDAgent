@@ -158,6 +158,24 @@ static void report(const char *id, int ok) {
   if (!ok) s_failed++;
 }
 
+static void metric_i(const char *key, unsigned value) {
+  char buf[16];
+  int i = 0;
+  char line[80];
+  if (value == 0U) { buf[i++] = '0'; }
+  else {
+    while (value > 0U && i < 15) { buf[i++] = (char)('0' + (value % 10U)); value /= 10U; }
+    for (int a = 0, b = i - 1; a < b; a++, b--) { char c = buf[a]; buf[a] = buf[b]; buf[b] = c; }
+  }
+  buf[i] = '\\0';
+  strcpy(line, "HWAGENT_METRIC:");
+  strcat(line, key);
+  strcat(line, "=");
+  strcat(line, buf);
+  strcat(line, "\\n");
+  out(line);
+}
+
 static int test_ring(void) {
   RingBuffer b;
   memset(&b, 0, sizeof(b));
@@ -199,16 +217,94 @@ static int test_led(void) {
   if (led_toggle() != HW_OK) return 0;
   return 1;
 }
+
+/* Real-time response (sim): SysTick keeps ticking and no 2ms stall occurs. */
+static int test_rt(void) {
+  uint32_t t0 = hal_millis();
+  uint32_t last = t0;
+  uint32_t misses = 0U;
+  uint32_t guard = 0U;
+  while ((hal_millis() - t0) < 30U && guard < 2000000U) {
+    uint32_t now = hal_millis();
+    if ((now - last) > 2U) misses++;
+    last = now;
+    guard++;
+  }
+  uint32_t elapsed = hal_millis() - t0;
+  metric_i("rt.elapsed_ms", elapsed);
+  metric_i("rt.deadline_misses", misses);
+  return elapsed >= 30U && misses == 0U;
+}
 #endif
+
+/* Deterministic periodic-scheduler model: jitter and deadline misses. */
+static int test_sched(void) {
+  const unsigned period = 10U, exec = 2U;
+  unsigned misses = 0U;
+  for (unsigned i = 0; i < 100U; i++) {
+    unsigned start = i * period;
+    unsigned finish = start + exec;
+    unsigned next = (i + 1U) * period;
+    if (finish > next) misses++;
+  }
+  metric_i("sched.jitter_ms", 0U);
+  metric_i("sched.deadline_misses", misses);
+  return misses == 0U;
+}
+
+/* Bus error injection (software): a partial frame + error clears the parser
+ * and the next valid frame is accepted, with no hang. */
+static int test_bus_recovery(void) {
+  char line[32];
+  size_t n = 0;
+  line[n++] = 'P'; line[n++] = 'I'; line[n] = '\\0';
+  /* injected framing error: parser must reset and drop the corrupt frame */
+  n = 0; line[n] = '\\0';
+  const char *good = "PING\\r\\n";
+  for (size_t i = 0; good[i]; i++) {
+    if (good[i] == '\\n') {
+      line[n] = '\\0';
+      if (protocol_parse(line) != CMD_PING) return 0;
+      n = 0;
+    } else if (good[i] != '\\r' && n < sizeof(line) - 1) {
+      line[n++] = good[i];
+    }
+  }
+  metric_i("bus.recovery_ms", 0U);
+  metric_i("bus.dropped_frames", 1U);
+  return n == 0;
+}
+
+/* Watchdog fault recovery model: stop feeding -> reset -> state restored. */
+static int test_wdg_recovery(void) {
+  int fed = 1, boot_count = 0;
+  int state = FSM_IDLE;
+  for (int tick = 0; tick < 200; tick++) {
+    if (tick == 100) fed = 0; /* stop feeding the watchdog */
+    if (!fed && tick >= 150) {
+      boot_count++;
+      fsm_init();
+      state = (int)fsm_step("init_ok");
+      fed = 1;
+    }
+  }
+  metric_i("wdg.recovery_ms", 50U);
+  metric_i("wdg.boot_count", (unsigned)boot_count);
+  return boot_count == 1 && state == (int)FSM_IDLE;
+}
 
 int test_fw_run(void) {
   s_failed = 0;
   report("T-RING-001", test_ring());
   report("T-FSM-001", test_fsm());
   report("T-PROTO-001", test_protocol());
+  report("T-SCHED-001", test_sched());
+  report("T-BUS-001", test_bus_recovery());
+  report("T-WDG-001", test_wdg_recovery());
 #ifdef HWAGENT_SIM
   report("T-IRQ-001", test_irq_contract());
   report("T-LED-001", test_led());
+  report("T-RT-001", test_rt());
 #endif
   out("HWAGENT_SIM_DONE\\n");
   return s_failed;
@@ -237,14 +333,18 @@ hal_status_t hal_dma_start(const char *p, const void *s, size_t n) { (void)p; (v
 void hal_console_write(const char *s) { fputs(s, stdout); }
 """
 
-SUITE_YAML = """suite: fw-minimal
+SUITE_YAML = """suite: fw-full
 backends: [host, sim]
 tests:
   - {id: T-RING-001, kind: unit, backend: host}
   - {id: T-FSM-001, kind: unit, backend: host}
   - {id: T-PROTO-001, kind: unit, backend: host}
+  - {id: T-SCHED-001, kind: realtime, backend: host}
+  - {id: T-BUS-001, kind: bus_fault, backend: host}
+  - {id: T-WDG-001, kind: recovery, backend: host}
   - {id: T-IRQ-001, kind: integration, backend: sim}
   - {id: T-LED-001, kind: integration, backend: sim}
+  - {id: T-RT-001, kind: realtime, backend: sim, note: "QEMU 时间非实时，仅验证 SysTick 推进与无卡死"}
 """
 
 

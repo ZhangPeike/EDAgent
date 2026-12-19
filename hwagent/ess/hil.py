@@ -13,6 +13,7 @@ from pathlib import Path
 from ..errors import HwagentError
 
 _TEST_RE = re.compile(r"HWAGENT_TEST:([^:\s]+):(PASS|FAIL|SKIP)")
+_METRIC_RE = re.compile(r"HWAGENT_METRIC:([A-Za-z0-9_.-]+)=([^\s]+)")
 _DONE_RE = re.compile(r"HWAGENT_SIM_DONE")
 
 
@@ -24,6 +25,7 @@ class TestRunResult:
     machine: dict | None = None
     tests: list[dict] = field(default_factory=list)
     summary: dict = field(default_factory=dict)
+    metrics: dict = field(default_factory=dict)
     unverified: list[str] = field(default_factory=list)
     output_tail: str = ""
     complete: bool = True
@@ -32,6 +34,7 @@ class TestRunResult:
         return {"backend": self.backend, "status": self.status,
                 "passed": self.passed, "machine": self.machine,
                 "tests": self.tests, "summary": self.summary,
+                "metrics": self.metrics,
                 "unverified": self.unverified,
                 "output_tail": self.output_tail, "complete": self.complete}
 
@@ -51,6 +54,17 @@ def _parse_tests(text: str) -> tuple[list[dict], bool]:
     tests = [{"id": m.group(1), "status": m.group(2).lower()}
              for m in _TEST_RE.finditer(text or "")]
     return tests, bool(_DONE_RE.search(text or ""))
+
+
+def _parse_metrics(text: str) -> dict:
+    out: dict = {}
+    for m in _METRIC_RE.finditer(text or ""):
+        value = m.group(2)
+        try:
+            out[m.group(1)] = float(value) if "." in value else int(value)
+        except ValueError:
+            out[m.group(1)] = value
+    return out
 
 
 class QemuBackend:
@@ -96,7 +110,7 @@ class QemuBackend:
         failed = [t for t in tests if t["status"] == "fail"]
         # The suite has 5 cases; a timeout after only some of them is not a
         # pass, even if HWAGENT_SIM_DONE leaked from a previous run.
-        passed = done and not failed and len(tests) >= 5
+        passed = done and not failed and len(tests) >= 6
         unverified = list(prof.get("limitations") or [])
         if not done:
             unverified.append("仿真未输出 HWAGENT_SIM_DONE（可能卡死）")
@@ -106,6 +120,7 @@ class QemuBackend:
             summary={"passed": sum(1 for t in tests if t["status"] == "pass"),
                      "failed": len(failed),
                      "skipped": sum(1 for t in tests if t["status"] == "skip")},
+            metrics=_parse_metrics(text),
             unverified=unverified, output_tail=text[-400:],
             complete=False)  # sim != real board; never claim completeness
 
@@ -148,12 +163,13 @@ class HostBackend:
         rc, out, err = runner([str(exe)], Path(project.root).resolve(), timeout_s=timeout_s)
         tests, done = _parse_tests(out or "")
         failed = [t for t in tests if t["status"] == "fail"]
-        passed = rc == 0 and not failed and bool(tests)
+        passed = rc == 0 and not failed and len(tests) >= 6
         return TestRunResult(
             self.name, "pass" if passed else "fail", passed, tests=tests,
             summary={"passed": sum(1 for t in tests if t["status"] == "pass"),
                      "failed": len(failed),
                      "skipped": sum(1 for t in tests if t["status"] == "skip")},
+            metrics=_parse_metrics(out or ""),
             output_tail=(out or "")[-400:], complete=passed)
 
 

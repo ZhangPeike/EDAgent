@@ -87,11 +87,15 @@ def test_host_backend_runs_suite(tmp_path):
     def runner(cmd, cwd, timeout_s=60):
         if cmd[0] == "cmake":
             return 0, "", ""
-        return 0, "HWAGENT_TEST:T-RING-001:PASS\nHWAGENT_SIM_DONE\n", ""
+        lines = "".join(f"HWAGENT_TEST:{i}:PASS\n" for i in
+                        ("T-RING-001","T-FSM-001","T-PROTO-001",
+                         "T-SCHED-001","T-BUS-001","T-WDG-001"))
+        return 0, lines + "HWAGENT_METRIC:sched.jitter_ms=0\nHWAGENT_SIM_DONE\n", ""
 
     r = HostBackend().run(P(), "host", runner=runner)
     assert r.status == "pass" and r.passed
-    assert r.summary["passed"] == 1
+    assert r.summary["passed"] == 6
+    assert r.metrics["sched.jitter_ms"] == 0
 
 
 def test_run_fw_tests_dispatches(monkeypatch, tmp_path):

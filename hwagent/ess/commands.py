@@ -255,3 +255,37 @@ def cmd_fw(args) -> int:
         "test": cmd_fw_test,
         "migrate": cmd_fw_migrate,
     }[args.fw_cmd](args)
+
+
+def cmd_app(args) -> int:
+    """`hwagent app new drone-fc|ugv-av -o <dir>` (demo-level skeleton)."""
+    import shutil
+    from .verticals import build as build_vertical
+
+    template = args.template
+    out = Path(args.out)
+    if out.exists() and any(out.iterdir()):
+        raise UsageError(f"{out} 已存在且非空")
+    files = build_vertical(template)
+    out.mkdir(parents=True, exist_ok=True)
+    for rel, content in files.items():
+        target = out / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(target, content)
+    if template == "drone-fc":
+        tool = "px4" if (shutil.which("px4") or shutil.which("make")) else None
+        unverified = [] if tool else ["PX4 构建（未安装 PX4 工具链）"]
+    else:
+        tool = "ros2" if (shutil.which("ros2") or shutil.which("colcon")) else None
+        unverified = [] if tool else ["ROS2/TROS 构建（未安装 ros2/colcon）"]
+    payload = {"command": "app new", "template": template, "out": str(out),
+               "files": sorted(files), "level": "demo",
+               "unverified": unverified + ["实板 HIL（无实板）"],
+               "passed": True}
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        print(f"已生成 {template} 模板: {out}（{len(files)} 个文件，演示级）")
+        for u in payload["unverified"]:
+            print(f"UNVERIFIED: {u}")
+    return 0

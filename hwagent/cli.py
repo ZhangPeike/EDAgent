@@ -20,7 +20,7 @@ from .project import Project
 from .safety import restore
 from .verify.loop import verify_project
 
-STUB_COMMANDS = ["sim", "review", "eval", "app"]
+STUB_COMMANDS = ["sim", "review", "eval"]
 
 
 def _add_fw_parser(sub):
@@ -64,6 +64,16 @@ def _add_revise_parser(sub):
     rv.add_argument("prompt")
     rv.add_argument("--json", action="store_true")
     return rv
+
+
+def _add_app_parser(sub):
+    app = sub.add_parser("app", help="行业应用样机模板（演示级）")
+    apps = app.add_subparsers(dest="app_cmd", required=True)
+    n = apps.add_parser("new", help="生成行业样机骨架")
+    n.add_argument("template", choices=["drone-fc", "ugv-av"])
+    n.add_argument("-o", "--out", required=True)
+    n.add_argument("--json", action="store_true")
+    return app
 
 
 # --------------------------------------------------------------------- parser
@@ -117,6 +127,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     _add_revise_parser(sub)
     _add_fw_parser(sub)
+    _add_app_parser(sub)
 
     x = sub.add_parser("validate", help="schema + evidence-gate + L2 reference validation")
     x.add_argument("paths", nargs="+")
@@ -629,6 +640,11 @@ def _cmd_fw(args) -> int:
     return cmd_fw(args)
 
 
+def _cmd_app(args) -> int:
+    from .ess.commands import cmd_app
+    return cmd_app(args)
+
+
 def cmd_stub(args) -> int:
     print(f"hwagent: '{args.cmd}' is not available in this slice",
           file=sys.stderr)
@@ -650,6 +666,7 @@ HANDLERS = {
     "revise": cmd_revise,
     "export": cmd_export,
     "fw": _cmd_fw,
+    "app": _cmd_app,
     **{name: cmd_stub for name in STUB_COMMANDS},
 }
 

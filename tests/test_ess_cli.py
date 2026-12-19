@@ -142,8 +142,8 @@ def test_fw_test_sim_unavailable_exit_1(tmp_path, monkeypatch, capsys):
     assert payload["status"] == "unverified"
 
 
-def test_app_is_still_stub(capsys):
-    assert main(["app", "new", "ugv-av", "-o", "x"]) == 3
+def test_sim_is_still_stub(capsys):
+    assert main(["sim", "x"]) == 3
 
 
 def test_fw_help_lists_subcommands():

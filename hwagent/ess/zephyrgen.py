@@ -99,19 +99,24 @@ CONFIG_HEAP_MEM_POOL_SIZE=4096
 
 LOG_MODULE_REGISTER(hwagent, LOG_LEVEL_INF);
 
+#if DT_NODE_EXISTS(DT_ALIAS(led0))
 static const struct gpio_dt_spec led = GPIO_DT_SPEC_GET(DT_ALIAS(led0), gpios);
+#endif
 
 {task_threads}
 
 int main(void) {{
-	if (!device_is_ready(led.port)) {{
-		LOG_ERR("led device not ready");
-		return 0;
+#if DT_NODE_EXISTS(DT_ALIAS(led0))
+	if (device_is_ready(led.port)) {{
+		gpio_pin_configure_dt(&led, GPIO_OUTPUT_ACTIVE);
 	}}
-	gpio_pin_configure_dt(&led, GPIO_OUTPUT_ACTIVE);
+#endif
+	printk("HWAGENT BOOT\\n");
 	LOG_INF("HWAGENT BOOT");
 	for (;;) {{
+#if DT_NODE_EXISTS(DT_ALIAS(led0))
 		gpio_pin_toggle_dt(&led);
+#endif
 		k_msleep(500);
 	}}
 	return 0;

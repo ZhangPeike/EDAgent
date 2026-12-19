@@ -90,6 +90,16 @@ Apache-2.0），离线可构建。
 
 > E2/E3 诚实边界：ESP-IDF/Zephyr/PX4 工具链本机未安装时只做确定性生成与结构校验，构建一律 `unverified`；QEMU 不是实芯片；行业模板为演示级；实板 HIL 未执行。
 
+### 已安装工具链与实测（本机）
+
+- **ESP-IDF v5.3.2**（`~/esp/esp-idf`，`~/.local/bin/idf.py` 包装；工具链 `~/.espressif`）：
+  `fw init --mcu ESP32` + `fw build` → 真实 `idf.py set-target esp32` / `idf.py build` **通过**。
+- **Zephyr v4.1.0 + Zephyr SDK 0.17.0（riscv64-zephyr-elf）**（`~/zephyrproject`、`~/zephyr-sdk-0.17.0`）：
+  `fw migrate --to ESP32C3 --target zephyr` → `west build -b qemu_riscv32` **通过**，`west build -t run` 在 `qemu-system-riscv32` 下输出 `HWAGENT BOOT`。
+- **QEMU**：`qemu-system-arm`、`qemu-system-riscv32`、`qemu-system-xtensa` 可用（riscv/xtensa 来自 `qemu-system-misc` 用户态解压）。
+- 仍为 `unverified`：PX4 完整构建（无 PX4 工具链/参考仓库）、实板 HIL（无 openocd/pyocd/实板）、Renode/Wokwi。
+
+
 ## 产出与路径
 
 | 路径 | 内容 |

@@ -239,18 +239,19 @@ def _migrate_cross_arch(args, project, current, facts, spec) -> int:
     applied = apply_cross_arch_migration(project, plan, facts, spec)
     silicon_errors = (validate_silicon(plan.new_silicon, facts)
                       + check_dma_irq(plan.new_silicon, facts))
+    build_res = build_mod._build_zephyr(project, Path(project.root).resolve())
     checks = [
         {"name": "silicon", "status": "pass" if not silicon_errors else "fail"},
-        {"name": "build", "status": "unverified"},
+        {"name": "build", "status": build_res.status},
         {"name": "static", "status": "unverified"},
-        {"name": "sim", "status": "unverified"},
+        {"name": "sim", "status": "pass" if build_res.artifacts.get("sim_boot")
+         else build_res.status if build_res.status == "unverified" else "unverified"},
     ]
-    passed = not silicon_errors
+    passed = not silicon_errors and build_res.status != "fail"
     ess = _read_ess(project)
     ess.update({"migration": plan.to_dict(), "silicon": _ess_summary(plan.new_silicon),
                 "status": "applied_unverified" if passed else "failed",
-                "build": {"status": "unverified", "errors": [],
-                          "unverified": ["未构建（west/Zephyr 工具链未安装）"]}})
+                "build": build_res.to_dict()})
     _write_ess(project, ess)
     _render(project, ess)
     applied = {k: v for k, v in applied.items() if k != "command"}
@@ -258,6 +259,7 @@ def _migrate_cross_arch(args, project, current, facts, spec) -> int:
         "fw migrate", status="applied_unverified" if passed else "failed",
         passed=passed, complete=False, **applied, checks=checks,
         unverified=[u.get("reason") for u in plan.unsupported]
+        + list(build_res.unverified)
         + (["silicon 校验失败"] if silicon_errors else []))
     if silicon_errors:
         payload["errors"] = silicon_errors

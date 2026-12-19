@@ -6,6 +6,7 @@ explicit 未构建 label and passed=False.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -141,6 +142,46 @@ def _build_esp32(project, root: Path) -> BuildResult:
     return BuildResult("fw build", "target", "pass" if not errors else "fail",
                        not errors, tc, artifacts={"build_dir": str(fw / "build")},
                        checks=checks, errors=errors, complete=not errors)
+
+
+def _build_zephyr(project, root: Path, board: str = "qemu_riscv32") -> BuildResult:
+    """Zephyr build/sim gate: `west` is the judge; absent -> unverified."""
+    west = shutil.which("west")
+    if not west:
+        return BuildResult("fw build", "zephyr", "unverified", False,
+                           {"west": {"name": "west", "found": False}},
+                           unverified=["未构建（缺少 west/Zephyr 工具链）"], complete=False)
+    zb = os.environ.setdefault("ZEPHYR_BASE", str(Path.home() / "zephyrproject/zephyr"))
+    if not Path(zb).exists():
+        return BuildResult("fw build", "zephyr", "unverified", False,
+                           {"west": {"name": "west", "found": True, "path": west}},
+                           unverified=[f"未构建（缺少 Zephyr 源码: {zb}）"], complete=False)
+    os.environ.setdefault("ZEPHYR_SDK_INSTALL_DIR", str(Path.home() / "zephyr-sdk-0.17.0"))
+    bdir = root / "firmware" / "zephyr" / "build"
+    rc, out, err = run_command([west, "build", "-b", board, "-d", str(bdir),
+                                str(root / "firmware/zephyr")], root, timeout_s=900)
+    checks = [{"name": "west build", "status": "pass" if rc == 0 else "fail",
+               "details": [] if rc == 0 else [(err or out)[-600:]]}]
+    errors = [] if rc == 0 else [f"west build 失败 ({rc})"]
+    if rc != 0:
+        return BuildResult("fw build", "zephyr", "fail", False,
+                           {"west": {"name": "west", "found": True, "path": west}},
+                           artifacts={"build_dir": str(bdir)}, checks=checks,
+                           errors=errors, complete=False)
+    # qemu_riscv32 runner; firmware main loop runs forever -> timeout is expected.
+    (bdir / "qemu.pid").unlink(missing_ok=True)
+    rc2, out2, err2 = run_command([west, "build", "-d", str(bdir), "-t", "run"],
+                                  root, timeout_s=25)
+    text = (out2 or "") + (err2 or "")
+    sim_ok = "HWAGENT BOOT" in text
+    checks.append({"name": "qemu run", "status": "pass" if sim_ok else "unverified",
+                   "details": [] if sim_ok else ["未观测到 HWAGENT BOOT 输出"]})
+    return BuildResult("fw build", "zephyr", "pass", True,
+                       {"west": {"name": "west", "found": True, "path": west}},
+                       artifacts={"build_dir": str(bdir), "sim_boot": sim_ok},
+                       checks=checks, errors=[] if sim_ok else [],
+                       unverified=[] if sim_ok else ["仿真未观测到启动输出"],
+                       complete=sim_ok)
 
 
 def build(project, profile: str = "target", toolchain=None,
